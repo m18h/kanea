@@ -2,6 +2,7 @@ package acme
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -177,7 +178,7 @@ func TestSyncSkipsAFreshCertificate(t *testing.T) {
 	// No ACME directory is reachable in this test, so any attempt to issue
 	// would fail: reaching the end with the stored certificate returned is
 	// what proves nothing was requested.
-	out, err := m.Sync(context.Background(), []Request{
+	out, _, err := m.Sync(context.Background(), []Request{
 		{Domains: []string{"web.example.com"}, Service: "shop/web"},
 	})
 	if err != nil {
@@ -216,7 +217,7 @@ func TestSyncKeepsTheOldCertificateWhenIssuanceFails(t *testing.T) {
 		t.Fatal("the fixture is not actually due for renewal")
 	}
 
-	out, err := m.Sync(context.Background(), []Request{
+	out, failures, err := m.Sync(context.Background(), []Request{
 		{Domains: []string{"web.example.com"}, Service: "shop/web"},
 	})
 	if err != nil {
@@ -224,6 +225,101 @@ func TestSyncKeepsTheOldCertificateWhenIssuanceFails(t *testing.T) {
 	}
 	if len(out) != 1 || out[0].CertPEM != "old" {
 		t.Fatalf("Sync = %+v, want the old certificate kept", out)
+	}
+	// Returned, not only logged (PRD v1.116): the caller emits cert.failed
+	// and retries soon from this, and before it was returned a failed
+	// issuance was a twelve-hour wait nobody was told about.
+	if len(failures) != 1 || failures[0].Request.Service != "shop/web" || failures[0].Err == nil {
+		t.Fatalf("failures = %+v, want the one failed request with its error", failures)
+	}
+}
+
+// What makes Sync ask the CA for a certificate it already holds and that is
+// not due (PRD v1.116): a different issuing directory, or an operator.
+//
+// The adopted row is the one that protects an upgrade. Every record written
+// before v1.116 has no issuer, and treating "unknown" as "somewhere else"
+// would reissue every certificate on the node at its first start.
+func TestSyncReissuesOnADirectoryChangeOrOnRequest(t *testing.T) {
+	const production = "https://ca.example/production"
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	domains := []string{"web.example.com"}
+
+	tests := []struct {
+		name     string
+		issuer   string // the stored certificate's
+		force    bool
+		issueErr error
+		// wantAsked is whether the CA is asked at all.
+		wantAsked bool
+		// wantServed is the certificate Sync returns.
+		wantServed string
+		wantFailed bool
+	}{
+		{name: "same directory", issuer: production, wantServed: "old"},
+		{name: "no issuer recorded is adopted", issuer: "", wantServed: "old"},
+		{name: "another directory", issuer: "https://ca.example/staging", wantAsked: true, wantServed: "new"},
+		{
+			name: "another directory, issuance fails", issuer: "https://ca.example/staging",
+			issueErr: errors.New("rate limited"), wantAsked: true, wantServed: "old", wantFailed: true,
+		},
+		{name: "forced", issuer: production, force: true, wantAsked: true, wantServed: "new"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := New(Config{
+				Directory: production, Email: "ops@example.com",
+				Store: &memStore{}, Solver: &fakeSolver{},
+				Now: func() time.Time { return now },
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			asked := false
+			m.issue = func(_ context.Context, req Request) (Certificate, error) {
+				asked = true
+				if tc.issueErr != nil {
+					return Certificate{}, tc.issueErr
+				}
+				return Certificate{
+					Domains: req.Domains, CertPEM: "new", KeyPEM: "key",
+					NotBefore: now, NotAfter: now.Add(90 * 24 * time.Hour), IssuedAt: now,
+				}, nil
+			}
+			held := Certificate{
+				Domains: domains, CertPEM: "old", KeyPEM: "key", Issuer: tc.issuer,
+				NotBefore: now.Add(-24 * time.Hour), NotAfter: now.Add(60 * 24 * time.Hour),
+			}
+			if err := m.save(context.Background(), held); err != nil {
+				t.Fatalf("save: %v", err)
+			}
+
+			out, failures, err := m.Sync(context.Background(), []Request{
+				{Domains: domains, Service: "shop/web", Force: tc.force},
+			})
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if asked != tc.wantAsked {
+				t.Errorf("asked the CA = %v, want %v", asked, tc.wantAsked)
+			}
+			if len(out) != 1 || out[0].CertPEM != tc.wantServed {
+				t.Fatalf("Sync served %+v, want the %q certificate", out, tc.wantServed)
+			}
+			if (len(failures) == 1) != tc.wantFailed {
+				t.Errorf("failures = %+v, want failed = %v", failures, tc.wantFailed)
+			}
+
+			// A reissued certificate is stored under the directory that
+			// issued it, or the next pass would reissue it again.
+			stored, err := m.load(context.Background())
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if tc.wantServed == "new" && stored[domains[0]].Issuer != production {
+				t.Errorf("stored issuer = %q, want %q", stored[domains[0]].Issuer, production)
+			}
+		})
 	}
 }
 

@@ -295,6 +295,61 @@ kanea ca info</pre>
       Rotating means re-trusting every device.
     </p>
 
+    <h3 id="cli-cert"><code>kanea cert</code></h3>
+    <p>
+      Lists the certificates the node serves, and asks for a new one. Client command.
+      <code>list</code> also answers as <code>ls</code>.
+    </p>
+    <pre class="plain">kanea cert list [--json]
+kanea cert renew [--yes] [--no-wait] [--timeout=5m] [--json] &lt;name&gt;... | --all</pre>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Subcommand</th><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>list</code></td><td></td><td></td><td>One row per certificate the node is asked to hold, then the full text of every error.</td></tr>
+        <tr><td></td><td><code>--json</code></td><td>off</td><td>Machine-readable output, with every name and every time.</td></tr>
+        <tr><td><code>renew</code></td><td></td><td></td><td>Reissues the named certificates now and waits for the result. A name is any name the certificate covers.</td></tr>
+        <tr><td></td><td><code>--all</code></td><td>off</td><td>Renew every <code>acme</code> and <code>self-signed</code> certificate instead of naming them.</td></tr>
+        <tr><td></td><td><code>--yes</code>, <code>-y</code></td><td>off</td><td>Skip the confirmation. Implied when stdin is not a terminal.</td></tr>
+        <tr><td></td><td><code>--no-wait</code></td><td>off</td><td>Queue the renewal and return.</td></tr>
+        <tr><td></td><td><code>--timeout</code></td><td><code>5m</code></td><td>How long to wait for the result.</td></tr>
+        <tr><td></td><td><code>--json</code></td><td>off</td><td>Machine-readable output.</td></tr>
+      </tbody>
+    </table></div>
+    <pre class="plain">$ kanea cert list
+NAMES                 SOURCE  ISSUER            EXPIRES           STATUS
+api.shop.example.com  acme    -                 -                 failed: DNS problem: NXDOMAIN looking up A for api.shop.example.com (retry in 14m)
+web.shop.example.com  acme    R11 (production)  2027-02-26 (89d)  valid</pre>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Column</th><th>Shows</th></tr></thead>
+      <tbody>
+        <tr><td><code>NAMES</code></td><td>The certificate's first name, and a count of the others.</td></tr>
+        <tr><td><code>SOURCE</code></td><td><code>acme</code>, <code>self-signed</code> or <code>provided</code>.</td></tr>
+        <tr><td><code>ISSUER</code></td><td>The issuer the certificate itself names. For an ACME certificate, the directory it was obtained from follows in parentheses.</td></tr>
+        <tr><td><code>EXPIRES</code></td><td>The expiry date and the time left.</td></tr>
+        <tr><td><code>STATUS</code></td><td><code>valid</code>, <code>renewal due</code>, <code>expired</code> or <code>failed</code>, then the last error and when the next attempt is.</td></tr>
+      </tbody>
+    </table></div>
+    <p>
+      A <code>failed</code> row holds no certificate. A row that is <code>valid</code> with
+      an error is still being served: its renewal failed and will be retried.
+    </p>
+    <p>
+      What <code>renew</code> does depends on the certificate's source:
+    </p>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Source</th><th><code>kanea cert renew</code></th></tr></thead>
+      <tbody>
+        <tr><td><code>acme</code></td><td>Requests a new certificate from the directory in <a href="node-config.html#nodeconfig-acme"><code>acme.directory</code></a>.</td></tr>
+        <tr><td><code>self-signed</code></td><td>Issues a new certificate from the node's CA.</td></tr>
+        <tr><td><code>provided</code></td><td>Refused. Replace the files; kanead picks them up within a minute.</td></tr>
+      </tbody>
+    </table></div>
+    <p>
+      An ACME renewal counts against the CA's limit on identical certificates. Let's
+      Encrypt allows five a week for the same set of names. A renewal that fails leaves
+      the certificate in service unchanged.
+    </p>
+
     <h3 id="cli-upgrade"><code>kanea upgrade</code></h3>
     <p>
       Fetches and verifies a release, installs it over the running binary, takes a backup,

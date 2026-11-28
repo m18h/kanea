@@ -113,6 +113,9 @@ type ServerConfig struct {
 	// in an interface field is a non-nil interface, and the check above would
 	// pass and then panic.
 	CA CertificateAuthority
+	// Certs backs the certificate list and the manual renewal (PRD v1.116,
+	// §7.3). Nil answers 503. The same typed-nil warning as CA applies.
+	Certs CertificateManager
 	// PublishPorts is which node ports a spec may claim (R22). The zero value
 	// has no ranges, which means publishing is off, so a server built without
 	// it refuses rather than permitting everything.
@@ -268,6 +271,7 @@ type Server struct {
 	imageGC       ImageCollector
 	ldapServer    string
 	ca            CertificateAuthority
+	certs         CertificateManager
 	publishPorts  PortPolicy
 	nodeVars      map[string]string
 	publish       func(notify.Event)
@@ -434,7 +438,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		notifier: cfg.Notifier, backups: cfg.Backups, settings: cfg.Settings,
 		upgrader: cfg.Upgrader, hostInspector: cfg.HostInspector,
 		imageGC:    cfg.ImageGC,
-		ldapServer: cfg.LDAPServer, ca: cfg.CA,
+		ldapServer: cfg.LDAPServer, ca: cfg.CA, certs: cfg.Certs,
 		publishPorts: cfg.PublishPorts,
 		nodeVars:     cfg.NodeVars,
 		auth:         cfg.Auth, audit: cfg.Audit,
@@ -597,6 +601,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	// secrets, which is what makes this tier right.
 	mux.Handle("GET "+PathVars,
 		s.route(policy{action: "vars.read"}, s.handleVars))
+	// The certificate list and the manual renewal (PRD v1.116, §7.3). The
+	// list is an ordinary read; a renewal spends a CA's allowance, so it is
+	// admin-only and audited like every other mutation of the node.
+	mux.Handle("GET "+PathCerts,
+		s.route(policy{action: "cert.list"}, s.handleListCertificates))
+	mux.Handle("POST "+PathCerts+"/renew",
+		s.route(policy{action: "cert.renew", mutates: true, adminOnly: true}, s.handleRenewCertificates))
 	mux.Handle("GET "+PathCerts+"/ca",
 		s.route(policy{action: "cert.ca"}, s.handleCACertificate))
 

@@ -67,6 +67,15 @@ type Request struct {
 	Domains []string
 	// Service is who asked, for logs and events.
 	Service string
+	// Force reissues even when the stored certificate is not due: a manual
+	// renewal (PRD v1.116). One attempt; a failure keeps what is held.
+	Force bool
+}
+
+// Failure is one request that produced no new certificate, and why.
+type Failure struct {
+	Request Request
+	Err     error
 }
 
 // Solver publishes an HTTP-01 response and confirms it is being served.
@@ -124,6 +133,9 @@ type Manager struct {
 	log       *slog.Logger
 	now       func() time.Time
 	caBundle  []byte
+	// issue runs one issuance. It is obtain everywhere but in this package's
+	// tests, which cannot reach a CA and still have to prove when Sync asks.
+	issue func(context.Context, Request) (Certificate, error)
 }
 
 // ErrNotConfigured marks a manager that cannot issue anything.
@@ -151,7 +163,7 @@ func New(cfg Config) (*Manager, error) {
 		cfg.Logger.Warn("no ACME directory configured; using the Let's Encrypt staging CA",
 			"detail", "certificates will not be publicly trusted; set acme.directory in /etc/kanea/kanea.hcl to go live")
 	}
-	return &Manager{
+	m := &Manager{
 		directory: cfg.Directory,
 		email:     cfg.Email,
 		store:     cfg.Store,
@@ -160,7 +172,9 @@ func New(cfg Config) (*Manager, error) {
 		log:       cfg.Logger,
 		now:       cfg.Now,
 		caBundle:  cfg.HTTPClientCA,
-	}, nil
+	}
+	m.issue = m.obtain
+	return m, nil
 }
 
 // certKeyPrefix namespaces issued certificates in the store.
@@ -171,15 +185,19 @@ const certKeyPrefix = "cert/"
 //
 // One request failing does not stop the others. A single misconfigured domain
 // (DNS not pointed at this node yet is the common one) must not block renewal
-// of every certificate that is working.
-func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, error) {
+// of every certificate that is working. Each failure is returned beside the
+// certificates rather than only logged (PRD v1.116): the caller is what emits
+// `cert.failed` and shortens the next pass, and a failure it never hears of
+// is a twelve-hour wait nobody was told about.
+func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, []Failure, error) {
 	existing, err := m.load(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := m.now()
 
 	var out []Certificate
+	var failures []Failure
 	wanted := map[string]bool{}
 
 	for _, req := range requests {
@@ -190,11 +208,23 @@ func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, 
 		wanted[key] = true
 
 		current, have := existing[key]
+		covers := have && current.Covers(req.Domains)
+		elsewhere := covers && m.issuedElsewhere(current)
 		switch {
-		case have && current.Covers(req.Domains) && !current.NeedsRenewal(now):
+		case covers && !req.Force && !elsewhere && !current.NeedsRenewal(now):
 			out = append(out, current)
 			continue
-		case have && current.Covers(req.Domains):
+		case covers && req.Force:
+			m.log.Info("reissuing a certificate on request",
+				"service", req.Service, "domains", req.Domains, "not_after", current.NotAfter)
+		case elsewhere:
+			// The operator changed acme.directory (staging to production is
+			// the usual one). Waiting for renewal would leave the old CA's
+			// certificate in service for two months after the switch.
+			m.log.Info("certificate was issued by another ACME directory",
+				"service", req.Service, "domains", req.Domains,
+				"issuer", current.Issuer, "directory", m.directory)
+		case covers:
 			m.log.Info("certificate is due for renewal",
 				"service", req.Service, "domains", req.Domains,
 				"not_after", current.NotAfter, "renew_after", current.RenewAfter())
@@ -205,10 +235,11 @@ func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, 
 			m.log.Info("requesting a certificate", "service", req.Service, "domains", req.Domains)
 		}
 
-		issued, err := m.obtain(ctx, req)
+		issued, err := m.issue(ctx, req)
 		if err != nil {
 			m.log.Error("certificate issuance failed",
 				"service", req.Service, "domains", req.Domains, "error", err)
+			failures = append(failures, Failure{Request: req, Err: err})
 			// Keep serving what we have. An expiring certificate is better than
 			// no certificate, and the next pass retries.
 			if have {
@@ -216,6 +247,7 @@ func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, 
 			}
 			continue
 		}
+		issued.Issuer = m.directory
 		if err := m.save(ctx, issued); err != nil {
 			m.log.Error("cannot persist certificate",
 				"service", req.Service, "domains", req.Domains, "error", err)
@@ -237,7 +269,17 @@ func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, 
 	}
 
 	sort.Slice(out, func(i, j int) bool { return out[i].Key() < out[j].Key() })
-	return out, nil
+	return out, failures, nil
+}
+
+// issuedElsewhere reports whether a certificate came from a different ACME
+// directory than the one configured now.
+//
+// An empty issuer answers no. It marks a record written before v1.116, and
+// treating "unknown" as "elsewhere" would reissue every certificate on the
+// node at the first start after an upgrade.
+func (m *Manager) issuedElsewhere(c Certificate) bool {
+	return c.Issuer != "" && c.Issuer != m.directory
 }
 
 // obtain runs one issuance.

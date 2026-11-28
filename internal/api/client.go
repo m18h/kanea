@@ -703,6 +703,22 @@ func (c *Client) StageRestore(ctx context.Context, archive string, skipReplay bo
 	return out, err
 }
 
+// Certificates lists every certificate the node is asked to hold (PRD
+// v1.116). No field of the answer is key material.
+func (c *Client) Certificates(ctx context.Context) (CertificatesResponse, error) {
+	var out CertificatesResponse
+	err := c.do(ctx, http.MethodGet, PathCerts, nil, &out)
+	return out, err
+}
+
+// RenewCertificates queues a reissue (PRD v1.116). What comes back is what
+// was queued; Certificates is where the result shows.
+func (c *Client) RenewCertificates(ctx context.Context, req RenewCertificatesRequest) (RenewCertificatesResponse, error) {
+	var out RenewCertificatesResponse
+	err := c.do(ctx, http.MethodPost, PathCerts+"/renew", req, &out)
+	return out, err
+}
+
 // CACertificate fetches this node's self-signed CA certificate (PRD §7.3).
 //
 // Raw bytes rather than a JSON envelope: what comes back is a PEM file that an

@@ -39,9 +39,10 @@ const certCheckInterval = 12 * time.Hour
 // the cost of the poll is not the cost of a pass.
 const certFileCheckInterval = time.Minute
 
-// certRetryInterval is how soon a failed pass is retried. Short enough that a
-// transient DNS or network problem resolves within the hour, long enough not to
-// hammer the CA: whose failed-validation limits are the ones that bite.
+// certRetryInterval is how soon a failed pass is first retried. Short enough
+// that a transient DNS or network problem resolves within the hour, long
+// enough not to hammer the CA: whose failed-validation limits are the ones
+// that bite. Consecutive failures double it (certRetryDelay).
 const certRetryInterval = 15 * time.Minute
 
 // runCertificates is kanead's certificate loop: obtain what is missing, renew
@@ -55,14 +56,27 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 	// how "issued" and "renewed" are told apart without reaching inside a
 	// source for a callback it does not have.
 	seen := map[string]time.Time{}
+	// Consecutive failed passes, which is what the retry backs off on (PRD
+	// v1.116). The first pass counts like any other: before v1.116 a node
+	// whose very first issuance failed waited the full twelve hours.
+	failures := 0
+	pass := func() time.Duration {
+		next := certCheckInterval
+		if err := syncCertificates(ctx, c, st, baseDomain, nodeDefault, logger, emit, seen); err != nil {
+			failures++
+			next = certRetryDelay(failures)
+			logger.Error("certificate pass failed", "error", err, "retry_in", next)
+		} else {
+			failures = 0
+		}
+		c.state.setNext(time.Now().Add(next))
+		return next
+	}
+
 	// Publish immediately, before the first issuance. A restart must put the
 	// certificates it already holds back in front of the edge without waiting
 	// for the CA to answer, or every kanead restart is a TLS outage.
-	if err := syncCertificates(ctx, c, st, baseDomain, nodeDefault, logger, emit, seen); err != nil {
-		logger.Error("certificate pass failed", "error", err)
-	}
-
-	timer := time.NewTimer(certCheckInterval)
+	timer := time.NewTimer(pass())
 	defer timer.Stop()
 
 	// A separate, much faster tick for the one source whose material changes
@@ -86,6 +100,9 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 			}
 			logger.Info("provided certificates changed on disk", "path", c.provided.Path())
 		case <-trigger:
+			// An apply is somebody changing something, quite possibly the
+			// thing that was failing: the backoff starts over.
+			failures = 0
 			// Give the reconciler a moment to publish the route first. Nothing
 			// depends on it (challenges are served regardless of routing) but
 			// issuing for a service that has not converged wastes an attempt if
@@ -95,13 +112,13 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 				return ctx.Err()
 			case <-time.After(certTriggerDelay):
 			}
+		case <-c.state.wake:
+			// `kanea cert renew` (PRD v1.116). No settle delay: nothing was
+			// deployed, and the operator is waiting on the answer.
+			failures = 0
 		}
 
-		next := certCheckInterval
-		if err := syncCertificates(ctx, c, st, baseDomain, nodeDefault, logger, emit, seen); err != nil {
-			logger.Error("certificate pass failed", "error", err, "retry_in", certRetryInterval)
-			next = certRetryInterval
-		}
+		next := pass()
 		if !timer.Stop() {
 			select {
 			case <-timer.C:
@@ -138,10 +155,25 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 		})
 	}
 
+	// The renewals an operator asked for since the last pass (PRD v1.116),
+	// taken whole: each is attempted once, on this pass.
+	forced := c.state.takeRenewals()
+	// The snapshot `kanea cert list` reads, rebuilt from what each source
+	// answers. The previous one is consulted only for a source that fails
+	// outright, which keeps serving what it last published.
+	c.state.mu.Lock()
+	previous := c.state.rows
+	c.state.mu.Unlock()
+	now := time.Now()
+	var rows []api.CertificateInfo
+	served := map[certsource.Mode]bool{}
+
 	var firstErr error
 	for _, source := range c.sources {
 		mode := source.Mode()
+		served[mode] = true
 		reqs := byMode[mode]
+		markRenewals(reqs, forced)
 		res, err := source.Ensure(ctx, reqs)
 		if err != nil {
 			// The source could not run at all. Leave what it last published in
@@ -149,6 +181,7 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 			logger.Error("certificate source failed", "mode", mode, "error", err)
 			emitCert(emit, notify.EventCertFailed, "",
 				string(mode)+" certificates failed: "+err.Error())
+			rows = append(rows, unservedRows(mode, reqs, previous, err.Error(), &now)...)
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -164,6 +197,7 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 				firstErr = f.Err
 			}
 		}
+		rows = append(rows, certificateRows(mode, reqs, res, now)...)
 		emitCertChanges(emit, res.Certificates, seen)
 		// The listener's certificate is delivered to the listener and kept out
 		// of the edge bundle: the edge serves services, and a bundle entry no
@@ -187,6 +221,17 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 				"certificates", len(published), "requested", len(reqs))
 		}
 	}
+	// A mode something asks for and no source serves: tls.default_mode
+	// resolving to acme on a node with no acme.email is the one that happens.
+	// It is a row with a reason rather than an absence, because until v1.116
+	// its only symptom was plain HTTP.
+	for _, mode := range certsource.Modes() {
+		if served[mode] || len(byMode[mode]) == 0 {
+			continue
+		}
+		rows = append(rows, unservedRows(mode, byMode[mode], nil, noSourceReason(mode), nil)...)
+	}
+	c.state.setRows(rows)
 	return firstErr
 }
 
@@ -198,6 +243,15 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 // for api.Backups, and it costs one function to not fall into.
 func certificateAuthority(c *certificates) api.CertificateAuthority {
 	if c == nil || c.ca == nil {
+		return nil
+	}
+	return c
+}
+
+// certificateManager hands the API the certificate list and the renewal
+// queue, or an explicit nil, for certificateAuthority's reason.
+func certificateManager(c *certificates) api.CertificateManager {
+	if c == nil {
 		return nil
 	}
 	return c
@@ -241,6 +295,7 @@ func (a *acmeSource) Ensure(ctx context.Context, reqs []certsource.Request) (cer
 			Project: req.Project,
 			Domains: req.Domains,
 			Auto:    req.Auto,
+			Renew:   req.Renew,
 		})
 	}
 	plan := acme.PlanRequests(exposures, acme.PlanOptions{
@@ -260,11 +315,21 @@ func (a *acmeSource) Ensure(ctx context.Context, reqs []certsource.Request) (cer
 			"wildcards", plan.Wildcard, "per_service", plan.PerService)
 	}
 
-	certs, err := a.manager.Sync(ctx, plan.Requests)
+	certs, failed, err := a.manager.Sync(ctx, plan.Requests)
 	if err != nil {
 		return certsource.Result{}, err
 	}
-	return certsource.Result{Certificates: certs}, nil
+	// Lifted into the seam's own vocabulary (PRD v1.116). Until then the
+	// manager logged a failed issuance and this returned success, so the
+	// pass emitted no cert.failed and waited twelve hours to try again.
+	res := certsource.Result{Certificates: certs}
+	for _, f := range failed {
+		res.Failures = append(res.Failures, certsource.Failure{
+			Request: certsource.Request{Domains: f.Request.Domains, Service: f.Request.Service},
+			Err:     f.Err,
+		})
+	}
+	return res, nil
 }
 
 // emitCertChanges publishes an event for each certificate obtained this pass.
@@ -524,6 +589,10 @@ type certificates struct {
 	// as a synthetic request no spec wrote; the resulting certificate is
 	// delivered here and never enters the edge bundle.
 	listener *listenerCertificate
+	// state is the last pass's view of every certificate and the renewals
+	// asked for since (PRD v1.116): what `kanea cert list` and `kanea cert
+	// renew` work on.
+	state certState
 }
 
 // listenerCertificate carries the API listener's certificate from the §7.3
@@ -672,6 +741,7 @@ func buildCertificates(cfg certConfig) (*certificates, error) {
 	}
 
 	out := &certificates{publisher: publisher, hasACME: wantACME}
+	out.state.wake = make(chan struct{}, 1)
 
 	if wantACME {
 		caBundle, err := readCABundle(cfg.CAPath)

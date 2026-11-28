@@ -80,6 +80,16 @@ type Certificate struct {
 	// IssuedAt records when Kanea obtained it, which is not the same as
 	// NotBefore and is what an operator asks about after a failed renewal.
 	IssuedAt time.Time `json:"issued_at"`
+	// Issuer names the authority this certificate was obtained from: for an
+	// ACME certificate, the directory URL (PRD v1.116). It is what lets a
+	// changed acme.directory reissue rather than wait for renewal.
+	//
+	// Empty for self-signed and provided certificates, and for every record
+	// written before v1.116: an empty issuer is adopted, never reissued, so
+	// an upgrade cannot spend a node's weekly allowance on a restart. It is
+	// omitempty for the same reason: a pre-v1.116 record must serialize
+	// byte-identically, or the steady state would rewrite every certificate.
+	Issuer string `json:"issuer,omitempty"`
 }
 
 // Key identifies a certificate in the Store: its primary domain.
@@ -152,6 +162,11 @@ type Request struct {
 	// Provided only; empty means any certificate this project is allowed and
 	// whose names cover the request.
 	Name string
+	// Renew forces a reissue on this pass even though the certificate held is
+	// not due (`kanea cert renew`, PRD v1.116). It is set for one pass and is
+	// an instruction, not state: a source that cannot issue ignores it, and
+	// the caller refuses the request before it gets here.
+	Renew bool
 }
 
 // Failure is one request a source could not satisfy.

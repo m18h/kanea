@@ -23,6 +23,7 @@ indistinguishable from one nobody checked.
 | :80 binds with no capability; restricted runs drop-ALL | §6.2 R13 (v1.105) | [§13](#13-the-v1105-posture-on-a-real-alloc), **pending** |
 | Components at containerd 2.4.2 / runc 1.5.3 / buildkit 0.35.1 run the lifecycle, build and wasm spikes | `internal/provision/components.json` | **pending**; re-run `spikes/containerd-lifecycle`, `spikes/kaniko-build`, `spikes/wasm-functions` |
 | An installed node migrates its unit flags into kanea.hcl on upgrade, with no workload restart | §15.1 (v1.115) | **pending**; on a VM with the previous release: `sudo kanea upgrade`, then `systemctl is-active kanead kanea-edge` (both active within 30 s), `systemctl cat kanead` shows a bare `ExecStart`, `/etc/kanea/kanea.hcl` holds the old values, `kanea ps` ages unchanged |
+| A changed `acme.directory` reissues, a failed issuance is retried on the schedule, and `kanea cert renew` works against a real CA | §7.3 (v1.116) | **pending**; on a node with staging certificates issued by this release: set `directory = "production"`, restart kanead, `kanea cert list` shows every ACME row with a production issuer; `kanea cert renew <name>` moves its expiry; a name with no DNS record shows `failed` with `retry in 15m` and a `cert.failed` event |
 
 ---
 

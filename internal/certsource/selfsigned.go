@@ -122,7 +122,7 @@ func (s *SelfSigned) Ensure(ctx context.Context, reqs []Request) (Result, error)
 		if len(req.Domains) == 0 {
 			continue
 		}
-		if cert, ok := held[req.Domains[0]]; ok && cert.Covers(req.Domains) && !cert.NeedsRenewal(now) {
+		if cert, ok := held[req.Domains[0]]; ok && !req.Renew && cert.Covers(req.Domains) && !cert.NeedsRenewal(now) {
 			out.Certificates = append(out.Certificates, cert)
 			continue
 		}

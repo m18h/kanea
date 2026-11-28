@@ -280,16 +280,32 @@ cat /sys/fs/cgroup/kanea-workloads.slice/memory.current</pre>
         present in it is a proxying problem: read the edge's.</li>
     </ol>
 
-    <h3 id="troubleshoot-cert-error">Browsers show a certificate error</h3>
+    <h3 id="troubleshoot-cert-error">Browsers show a certificate error, or a service has no HTTPS</h3>
     <p>
-      A domain whose certificate is not issued yet refuses the TLS handshake. A
-      <code>provided</code> certificate that cannot be resolved leaves the route on plain
-      HTTP. In neither case does Kanea substitute a weaker certificate.
+      Run <a href="cli.html#cli-cert"><code>kanea cert list</code></a>. It shows every
+      certificate the node is asked to hold, who issued it, and the last error.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th><code>kanea cert list</code> shows</th><th>Cause</th><th>Fix</th></tr></thead>
+        <tbody>
+          <tr><td>No row for the name</td><td>The service has no <code>expose</code> block, or resolves to <code>plaintext</code>.</td><td><code>kanea describe</code> shows the routes and the TLS mode.</td></tr>
+          <tr><td><code>failed</code>, naming <code>acme.email</code></td><td>The node has no ACME account, so the service is served over plain HTTP.</td><td>Set <a href="node-config.html#nodeconfig-acme"><code>acme.email</code></a> and restart kanead.</td></tr>
+          <tr><td><code>failed</code>, with an error from the CA</td><td>The CA could not validate the name: no DNS record, port 80 closed, or a rate limit.</td><td>Fix the cause, then run <code>kanea cert renew &lt;name&gt;</code>.</td></tr>
+          <tr><td><code>valid</code>, issuer contains <code>(STAGING)</code></td><td>The certificate came from the staging CA, which browsers do not trust.</td><td>Remove <code>directory = "staging"</code>, restart kanead, then <code>kanea cert renew --all</code> if any remain.</td></tr>
+          <tr><td><code>valid</code>, source <code>self-signed</code></td><td>The device does not trust the node's CA.</td><td>Install the certificate <code>kanea ca show</code> prints.</td></tr>
+          <tr><td><code>failed</code>, source <code>provided</code></td><td>No <code>certificate</code> block covers the name, or its files cannot be read.</td><td>Check the <a href="node-config.html#nodeconfig-certificate">block</a> and its <code>allow</code> list.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Kanea never substitutes a weaker certificate. A name with no certificate is served
+      over plain HTTP, and its HTTPS handshake is refused.
     </p>
     <p>
-      kanead's journal has the ACME or resolution failure.
-      <a href="domains.html#dns-certificates">Domains and HTTPS</a> lists what issuance
-      needs.
+      kanead retries a failed issuance after 15 minutes, then 30, doubling up to 12
+      hours. Each failure is a <code>cert.failed</code> event. Applying a spec or running
+      <code>kanea cert renew</code> retries at once.
     </p>
 
     <h3 id="troubleshoot-dashboard-tls">The dashboard fails the TLS handshake</h3>
@@ -317,7 +333,7 @@ cat /sys/fs/cgroup/kanea-workloads.slice/memory.current</pre>
         <tbody>
           <tr><td><code>kanea describe</code> shows no domain</td><td>The service lists no <code>domains</code> and the node has no base domain.</td><td>Set <a href="domains.html#dns-base-domain"><code>base_domain</code></a> in the node config and restart kanead.</td></tr>
           <tr><td>The name does not resolve</td><td>No DNS record points at the node.</td><td>Create the <a href="domains.html#dns-records">record</a>. A wildcard covers every service.</td></tr>
-          <tr><td>It resolves but no certificate arrives</td><td>The record did not point at the node before issuance, or <code>acme.email</code> is unset.</td><td>Fix the record, and set <a href="node-config.html#nodeconfig-acme"><code>acme.email</code></a>.</td></tr>
+          <tr><td>It resolves but no certificate arrives</td><td>The record did not point at the node before issuance, or <code>acme.email</code> is unset.</td><td><a href="#troubleshoot-cert-error"><code>kanea cert list</code></a> shows which. Fix it, then run <code>kanea cert renew &lt;name&gt;</code>.</td></tr>
         </tbody>
       </table>
     </div>
