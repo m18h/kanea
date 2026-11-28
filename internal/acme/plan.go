@@ -25,6 +25,10 @@ type Exposure struct {
 	// into a wildcard: a custom domain is somebody else's zone, and Kanea has
 	// no standing to ask for `*.` of it.
 	Auto bool
+	// Renew forces a reissue of whatever certificate this exposure ends up
+	// under (PRD v1.116). One member of a collapsed project forces its
+	// wildcard: there is only the one certificate to renew.
+	Renew bool
 }
 
 // PlanOptions shapes the issuance plan.
@@ -97,7 +101,7 @@ func PlanRequests(exposures []Exposure, opts PlanOptions) Plan {
 	collapse := opts.Wildcards && total > threshold
 
 	for _, e := range custom {
-		plan.Requests = append(plan.Requests, Request{Domains: e.Domains, Service: e.Service})
+		plan.Requests = append(plan.Requests, Request{Domains: e.Domains, Service: e.Service, Force: e.Renew})
 		plan.PerService++
 	}
 
@@ -111,18 +115,23 @@ func PlanRequests(exposures []Exposure, opts PlanOptions) Plan {
 		group := autoByProject[project]
 		if !collapse {
 			for _, e := range group {
-				plan.Requests = append(plan.Requests, Request{Domains: e.Domains, Service: e.Service})
+				plan.Requests = append(plan.Requests, Request{Domains: e.Domains, Service: e.Service, Force: e.Renew})
 				plan.PerService++
 			}
 			continue
 		}
 		suffix := project + "." + strings.Trim(opts.BaseDomain, ".")
+		force := false
+		for _, e := range group {
+			force = force || e.Renew
+		}
 		plan.Requests = append(plan.Requests, Request{
 			// The bare name is included alongside the wildcard: `*.shop.example`
 			// does not match `shop.example`, and a project-level route on the
 			// parent name is a reasonable thing to add later without reissuing.
 			Domains: []string{"*." + suffix, suffix},
 			Service: project + " (wildcard)",
+			Force:   force,
 		})
 		plan.Wildcard++
 	}

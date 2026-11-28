@@ -639,6 +639,18 @@ untrusted public traffic (§5.2.6).
   secret, and there is deliberately no `kanea ca rotate` and no `--key` flag.
   Deleting the Store key is the honest mechanism, and it costs re-trusting every
   device.
+- **The certificate list carries no key, and a renewal is queued by an admin**
+  (PRD v1.116). `GET /v1/certs` answers from its own response type, which has
+  no key field and embeds nothing that does, so widening the stored record
+  cannot widen the route; it is an ordinary authenticated read because the
+  names are routes any viewer can list and an expiry is in every handshake.
+  `POST /v1/certs/renew` is admin-only, CSRF-checked and audited: it writes
+  nothing, but an ACME renewal spends the CA's duplicate-certificate allowance,
+  which at Let's Encrypt is five a week per set of names. A name is matched against the
+  certificates the last pass held before anything is stored, so the queue is
+  bounded by the node's own certificates and never holds a caller's string.
+  The request issues nothing itself: the certificate loop stays the only code
+  that talks to a CA.
 - **A spec names a source, never a path.** `tls { mode = "provided", name = "x" }`
   names a `certificate` block in `/etc/kanea/kanea.hcl`; the block mapping that name to a
   certificate and key lives on the node, and each grant names the projects that

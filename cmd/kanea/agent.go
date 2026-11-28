@@ -712,8 +712,10 @@ func runAgent(args []string) error {
 		// The updates view (PRD v1.108): local reads only, never an install.
 		HostInspector: newHostInspector(logger),
 		// The images view and the manual sweep (PRD v1.111, §5.2.4).
-		ImageGC:      imageGC,
-		CA:           certificateAuthority(certs),
+		ImageGC: imageGC,
+		CA:      certificateAuthority(certs),
+		// The certificate list and the manual renewal (PRD v1.116, §7.3).
+		Certs:        certificateManager(certs),
 		PublishPorts: portPolicy,
 		NodeVars:     nodeCfg.Variables,
 		OIDC:         provider, Sessions: users,

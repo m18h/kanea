@@ -65,6 +65,7 @@ var commands = []command{
 	{"secret", "manage secrets: put, ls, rm (write-only; there is no get)", runSecret},
 	{"volume", "list volumes: storage resources, their mounts, usage and budgets", runVolume},
 	{"ca", "this node's self-signed CA, to install on your devices: show, info", runCA},
+	{"cert", "the certificates this node serves: list (names, issuer, expiry, status), renew", runCert},
 	{"user", "manage accounts: add, ls, rm", runUser},
 	{"token", "manage API tokens: create, ls, rm", runToken},
 	{"upgrade", "fetch + verify the latest release, drain edge, restart, migrate (--check, --no-fetch)", runUpgrade},

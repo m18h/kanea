@@ -558,7 +558,7 @@
         <thead><tr><th>Attribute</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
         <tbody>
           <tr><td><code>email</code></td><td>string</td><td>none</td><td>The ACME account contact. Without it kanead requests no certificate from a CA.</td></tr>
-          <tr><td><code>directory</code></td><td>string</td><td><code>"production"</code></td><td>The ACME directory: <code>"production"</code>, <code>"staging"</code> or a directory URL.</td></tr>
+          <tr><td><code>directory</code></td><td>string</td><td><code>"production"</code></td><td>The ACME directory: <code>"production"</code>, <code>"staging"</code> or a directory URL. After a change, kanead requests every ACME certificate again from the new directory when it restarts.</td></tr>
           <tr><td><code>ca_bundle_file</code></td><td>string</td><td>none</td><td>An extra CA to trust when talking to the directory, for a private or test CA.</td></tr>
           <tr><td><code>verify_url</code></td><td>string</td><td><code>http://127.0.0.1:80</code></td><td>Where kanead reaches its own edge to confirm a challenge is being served.</td></tr>
         </tbody>

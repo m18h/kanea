@@ -247,6 +247,16 @@ curl -I https://web.shop.apps.example.com</pre>
       the stanza. The staging CA has much looser rate limits, and its certificates are
       not trusted by browsers.
     </p>
+    <p>
+      When the names issue cleanly, remove the line and restart kanead. It requests every
+      certificate again from the production CA and serves the staging ones until the
+      replacements arrive. <a href="cli.html#cli-cert"><code>kanea cert list</code></a>
+      shows each certificate's issuer.
+    </p>
+    <p>
+      A certificate issued by Kanea v0.40 or earlier has no recorded directory, so the
+      switch does not replace it. Replace those with <code>kanea cert renew --all</code>.
+    </p>
 
     <h3 id="dns-challenges">HTTP-01 or DNS-01</h3>
 
