@@ -264,6 +264,23 @@ cat /sys/fs/cgroup/kanea-workloads.slice/memory.current</pre>
       loss, stopped allocs come back on their own.
     </p>
 
+    <h3 id="troubleshoot-no-shell">kanea exec or the dashboard shell fails with "sh": executable file not found</h3>
+    <p>
+      The image has no shell. Distroless and scratch images hold the program and little
+      else, so <code>kanea exec</code> and the dashboard's shell have nothing to run.
+    </p>
+    <p>
+      Run <code>kanea debug --image busybox:1.36 shop/web</code>, or use the debug shell
+      button on the service's Allocations tab. Either starts a container from that image
+      beside the task, with the task's files at <code>/proc/1/root</code>; see
+      <a href="cli.html#cli-debug">the CLI reference</a>.
+    </p>
+    <p>
+      An <code>exec</code> <a href="spec.html#spec-health_check">health check</a> has the
+      same limit: its command must exist in the image. An <code>http</code> or
+      <code>tcp</code> check needs nothing inside the image.
+    </p>
+
     <h3 id="troubleshoot-noop-deploy">A deploy did nothing</h3>
     <p>
       Re-running an unchanged <a href="concepts.html#term-spec">spec</a> is a no-op. Run

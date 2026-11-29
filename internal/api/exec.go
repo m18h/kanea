@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -68,11 +69,16 @@ type ExecFrame struct {
 
 // Execer is the slice of the runtime driver the exec route needs.
 //
-// One method. The API can attach a shell to an alloc and can do nothing else to
-// the runtime: it cannot create, start, stop or remove one, because those go
-// through the reconciler and a second path to them would be a second scheduler.
+// Two methods, and both are sessions. The API can attach a shell to an alloc,
+// in the task's own container or in a debug container beside it (v1.120), and
+// can do nothing else to the runtime: it cannot create, start, stop or remove
+// an alloc, because those go through the reconciler and a second path to them
+// would be a second scheduler. A debug container is not an alloc: the session
+// that asked for it is its whole lifetime, and the driver removes it when the
+// session ends.
 type Execer interface {
 	ExecStream(ctx context.Context, project, id string, opts runtime.ExecOptions) (uint32, error)
+	DebugStream(ctx context.Context, project, id string, opts runtime.DebugOptions) (uint32, error)
 }
 
 // maxExecStdinFrame bounds one inbound data frame. A terminal sends keystrokes;
@@ -105,6 +111,20 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	// in the trail with what it tried to run.
 	auditTarget(r, project+"/"+alloc)
 	auditDetail(r, strings.Join(command, " "))
+
+	// A debug session (v1.120): the same route, in a container of its own.
+	// Refused here, before the upgrade, so the reason is an HTTP error with a
+	// body rather than a frame on a socket that should never have opened.
+	image, err := s.debugImageFor(q.Get("debug") == "true", q.Get("image"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	if image != "" {
+		// The trail names the image: it is what ran, and it was the caller's
+		// to choose.
+		auditDetail(r, "debug image="+image+": "+strings.Join(command, " "))
+	}
 
 	if err := s.checkOrigin(r); err != nil {
 		writeError(w, http.StatusForbidden, err)
@@ -144,7 +164,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 
 	s.log.Info("exec session opened",
 		"project", project, "alloc", alloc, "command", command,
-		"tty", q.Get("tty") == "true", "source", sourceOf(r))
+		"tty", q.Get("tty") == "true", "debug_image", image, "source", sourceOf(r))
 
 	// The read loop runs for the whole handler, not just for the exec.
 	// Cancelling the context a websocket read is blocked on *closes the
@@ -156,7 +176,7 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	resize := make(chan runtime.TerminalSize, 4)
 	go session.readLoop(r.Context(), stdinWriter, resize)
 
-	code, err := s.runExec(r.Context(), session, project, alloc, command, q, stdin, resize)
+	code, err := s.runExec(r.Context(), session, project, alloc, command, image, q, stdin, resize)
 	// Closed so the driver's stdin copier finishes; the process is already gone.
 	// A pipe close only fails if it is already closed, which the read loop may
 	// have done: either way stdin is shut, which is all this needs.
@@ -179,10 +199,37 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 	s.log.Info("exec session closed", "project", project, "alloc", alloc, "exit_code", code)
 }
 
+// debugImageFor resolves the image of a debug session, or "" for a plain exec.
+//
+// An image with no debug flag is refused rather than ignored (R21): the caller
+// asked for a container the request would not have created, and running the
+// command in the task instead is a different thing happening quietly.
+func (s *Server) debugImageFor(debug bool, image string) (string, error) {
+	image = strings.TrimSpace(image)
+	if !debug {
+		if image != "" {
+			return "", errors.New("api: image belongs to a debug session; add debug=true (kanea debug)")
+		}
+		return "", nil
+	}
+	if image == "" {
+		image = s.debugImage
+	}
+	if image == "" {
+		return "", errors.New("api: a debug session needs an image: pass --image, " +
+			`or set debug { image = "…" } in kanea.hcl`)
+	}
+	if _, err := runtime.NormalizeRef(image); err != nil {
+		return "", fmt.Errorf("api: debug image %q is not an image reference: %w", image, err)
+	}
+	return image, nil
+}
+
 // runExec wires the socket to the runtime and blocks until the process exits.
+// A non-empty image makes it a debug session.
 func (s *Server) runExec(
 	ctx context.Context, session *execSession,
-	project, alloc string, command []string, q map[string][]string,
+	project, alloc string, command []string, image string, q map[string][]string,
 	stdin io.Reader, resize <-chan runtime.TerminalSize,
 ) (uint32, error) {
 	tty := len(q["tty"]) > 0 && q["tty"][0] == "true"
@@ -201,6 +248,11 @@ func (s *Server) runExec(
 		opts.User = user[0]
 	}
 
+	if image != "" {
+		return s.exec.DebugStream(ctx, project, alloc, runtime.DebugOptions{
+			ExecOptions: opts, Image: image, PullPolicy: s.debugPullPolicy,
+		})
+	}
 	return s.exec.ExecStream(ctx, project, alloc, opts)
 }
 
@@ -375,6 +427,23 @@ func ExecQuery(project, alloc string, command []string, tty bool, user string) s
 		values.Set("user", user)
 	}
 	return values.Encode()
+}
+
+// execQuery is ExecQuery plus the two parameters of a debug session. They are
+// absent from a plain exec, whose query is byte-for-byte what it was.
+func execQuery(opts ExecOptions) string {
+	query := ExecQuery(opts.Project, opts.Alloc, opts.Command, opts.TTY, opts.User)
+	if !opts.Debug && opts.Image == "" {
+		return query
+	}
+	extra := url.Values{}
+	if opts.Debug {
+		extra.Set("debug", "true")
+	}
+	if opts.Image != "" {
+		extra.Set("image", opts.Image)
+	}
+	return query + "&" + extra.Encode()
 }
 
 var errTooManyConnections = errors.New("api: too many live connections")

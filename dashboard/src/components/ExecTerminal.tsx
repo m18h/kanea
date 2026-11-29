@@ -8,6 +8,9 @@ export interface ExecTerminalProps {
   alloc: string
   /** command defaults to a plain sh with a TTY. */
   command?: string[]
+  /** debug runs the command in a debug container beside the task; without
+   * an image the node's default is used. */
+  debug?: { image?: string } | undefined
 }
 
 type Ended = { code: number | null; message?: string }
@@ -21,11 +24,15 @@ type Ended = { code: number | null; message?: string }
  * There is no reconnect: when the process exits or the socket drops, the
  * session is over and says so. "New session" remounts via the parent's key.
  */
-export function ExecTerminal({ project, alloc, command }: ExecTerminalProps) {
+export function ExecTerminal({ project, alloc, command, debug }: ExecTerminalProps) {
   const hostRef = useRef<HTMLDivElement>(null)
   const [ended, setEnded] = useState<Ended | null>(null)
   const [epoch, setEpoch] = useState(0)
   const { csrf } = useSession()
+  // Callers pass a fresh object literal: the effect keys on these two values,
+  // never on the object, or every parent render would start a new session.
+  const debugOn = debug !== undefined
+  const debugImage = debug?.image?.trim() ?? ''
 
   useEffect(() => {
     const host = hostRef.current
@@ -59,7 +66,13 @@ export function ExecTerminal({ project, alloc, command }: ExecTerminalProps) {
         fit.fit()
 
         const session = new ExecSession(
-          { project, alloc, command: command ?? ['sh'], tty: true },
+          {
+            project,
+            alloc,
+            command: command ?? ['sh'],
+            tty: true,
+            ...(debugOn ? { debug: debugImage ? { image: debugImage } : {} } : {}),
+          },
           csrf,
         )
         const encoder = new TextEncoder()
@@ -110,7 +123,7 @@ export function ExecTerminal({ project, alloc, command }: ExecTerminalProps) {
       cleanup = null
     }
     // epoch remounts the whole session for "New session".
-  }, [project, alloc, command, csrf, epoch])
+  }, [project, alloc, command, debugOn, debugImage, csrf, epoch])
 
   return (
     <div className="flex h-full flex-col gap-2">
@@ -118,7 +131,8 @@ export function ExecTerminal({ project, alloc, command }: ExecTerminalProps) {
       <div className="flex h-8 items-center gap-3 font-mono text-xs text-muted-foreground">
         {ended === null ? (
           <span>
-            {alloc} · {(command ?? ['sh']).join(' ')}
+            {alloc} · {debugOn ? `debug · ${debugImage || 'node default'} · ` : ''}
+            {(command ?? ['sh']).join(' ')}
           </span>
         ) : (
           <>

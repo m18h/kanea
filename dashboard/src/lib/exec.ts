@@ -3,6 +3,11 @@ import { z } from 'zod'
 /**
  * The exec websocket client (GET /v1/exec, internal/api/exec.go).
  *
+ * A debug session is the same route with two more query parameters:
+ * debug=true starts a debug container beside the task instead of entering
+ * the task's own, and image=<reference> names its image (left out, the node's
+ * default is used). Everything after the upgrade is identical.
+ *
  * Wire protocol:
  *   client → server   binary: raw stdin bytes (no prefix)
  *                     text:   {"type":"resize","width":N,"height":N}
@@ -31,6 +36,8 @@ export interface ExecOptions {
   alloc: string
   command: string[]
   tty?: boolean
+  /** debug asks for a debug container; without an image the node's default. */
+  debug?: { image?: string }
 }
 
 export type ExecEvent =
@@ -54,6 +61,11 @@ export function execURL(opts: ExecOptions): string {
   query.set('alloc', opts.alloc)
   for (const arg of opts.command) query.append('command', arg)
   if (opts.tty) query.set('tty', 'true')
+  if (opts.debug) {
+    query.set('debug', 'true')
+    const image = opts.debug.image?.trim()
+    if (image) query.set('image', image)
+  }
   return `${scheme}//${window.location.host}/v1/exec?${query.toString()}`
 }
 

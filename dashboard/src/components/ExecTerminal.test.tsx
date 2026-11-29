@@ -92,4 +92,27 @@ describe('ExecTerminal', () => {
     expect(terminals.every((t) => t.disposed || t.opened === null)).toBe(true)
     expect(fakeWebSocket.instances.every((w) => w.readyState === 3)).toBe(true)
   })
+
+  it('keeps one debug session across renders that pass a fresh debug object', async () => {
+    const view = (image: string) => (
+      <SessionContext.Provider value={session}>
+        <ExecTerminal project="shop" alloc="shop-web-0" debug={{ image }} />
+      </SessionContext.Provider>
+    )
+    const { rerender, unmount } = render(view('busybox:1.36'))
+    await waitFor(() => expect(fakeWebSocket.instances).toHaveLength(1))
+    const first = fakeWebSocket.instances[0]
+    const q = new URL((first?.url ?? '').replace(/^ws/, 'http')).searchParams
+    expect(q.get('debug')).toBe('true')
+    expect(q.get('image')).toBe('busybox:1.36')
+
+    // Same image, new object: a re-run effect would close this socket at once.
+    rerender(view('busybox:1.36'))
+    expect(first?.readyState).not.toBe(3)
+
+    // A different image is a different session.
+    rerender(view('alpine:3.20'))
+    expect(first?.readyState).toBe(3)
+    unmount()
+  })
 })

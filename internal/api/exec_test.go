@@ -24,6 +24,8 @@ type fakeExecer struct {
 	mu sync.Mutex
 	// seen records what was asked for.
 	seen []runtime.ExecOptions
+	// debugged records the debug sessions that were asked for.
+	debugged []runtime.DebugOptions
 	// script is written to stdout; echoStdin copies stdin there instead.
 	script    string
 	stderr    string
@@ -95,6 +97,23 @@ func (f *fakeExecer) calls() []runtime.ExecOptions {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]runtime.ExecOptions(nil), f.seen...)
+}
+
+// DebugStream records the session and then behaves like an exec: the route's
+// framing is the same for both, and the framing is what these tests drive.
+func (f *fakeExecer) DebugStream(
+	ctx context.Context, project, id string, opts runtime.DebugOptions,
+) (uint32, error) {
+	f.mu.Lock()
+	f.debugged = append(f.debugged, opts)
+	f.mu.Unlock()
+	return f.ExecStream(ctx, project, id, opts.ExecOptions)
+}
+
+func (f *fakeExecer) debugCalls() []runtime.DebugOptions {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]runtime.DebugOptions(nil), f.debugged...)
 }
 
 func withExec(e *fakeExecer) func(*api.ServerConfig) {

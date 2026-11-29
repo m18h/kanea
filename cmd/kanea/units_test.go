@@ -423,6 +423,33 @@ func TestExecArgumentsRequireTheSeparator(t *testing.T) {
 	}
 }
 
+// `kanea debug web` has to mean something, and the only thing it can mean is a
+// shell: the image being debugged has none, so there is no command the caller
+// could have been expected to know. The `--` rule is exec's, unchanged.
+func TestDebugArgumentsMakeTheCommandOptional(t *testing.T) {
+	service, command, err := splitDebugArgs([]string{"shop/web"})
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+	if service != "shop/web" || command != nil {
+		t.Errorf("service = %q, command = %q; want the service and no command", service, command)
+	}
+
+	_, command, err = splitDebugArgs([]string{"web", "--", "ls", "-la", "/proc/1/root"})
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+	if len(command) != 3 || command[1] != "-la" {
+		t.Errorf("command = %q, want [ls -la /proc/1/root]", command)
+	}
+
+	for _, args := range [][]string{{}, {"web", "ls"}, {"web", "--"}} {
+		if _, _, err := splitDebugArgs(args); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+}
+
 func TestExecQueryRoundTrips(t *testing.T) {
 	// The command is repeated parameters rather than one joined string:
 	// joining means the server has to split, and every splitting rule is wrong

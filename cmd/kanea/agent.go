@@ -537,6 +537,7 @@ func runAgent(args []string) error {
 			NodeCIDR6: s.nodeCIDR6, ClusterCIDR6: s.clusterCIDR6, ServiceCIDR6: s.serviceCIDR6,
 			DNSListen: s.dnsListen, DataDir: s.dataDir, LogDir: s.logDir,
 			PublishPorts: s.publishPorts, TLSDefault: s.tlsDefault,
+			DebugImage: nodeCfg.DebugImage,
 		},
 	}
 
@@ -733,6 +734,9 @@ func runAgent(args []string) error {
 		// the same credential: one function, two callers.
 		Pinner: imagePinner{resolver: driver, secrets: secretStore},
 		Exec:   driver,
+		// A debug session's default image and the policy it is pulled under
+		// (PRD §16.2, v1.120): the node's, like every other pull.
+		DebugImage: nodeCfg.DebugImage, DebugPullPolicy: pullPolicy,
 		Listen: apiL.addr, TLSCert: apiL.cert, TLSKey: apiL.key,
 		TLSGetCertificate: apiGetCert,
 		ListenPlaintext:   apiL.mode == nodeconfig.TLSPlaintext,

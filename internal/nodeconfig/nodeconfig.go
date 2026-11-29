@@ -58,7 +58,7 @@ var readBlocks = map[string]bool{
 	"network": true, "containerd": true, "metrics": true, "scaling": true,
 	"builds": true, "gitops": true, "secrets": true, "provider": true, "tls": true,
 	"certificate": true, "acme": true, "edge": true, "notifications": true,
-	"backup": true, "upgrade": true,
+	"backup": true, "upgrade": true, "debug": true,
 }
 
 // readAttrs are the top-level attributes this package reads.
@@ -94,6 +94,10 @@ type Config struct {
 	DNSUpstreams []string
 	// DNSListen is dns.listen: the internal resolver's address, or "off".
 	DNSListen string
+	// DebugImage is the debug stanza's image (§16.2, v1.120): the default for
+	// a debug session that names none. "" when the file or the stanza is
+	// absent, which means a session must name its own.
+	DebugImage string
 	// ImagePullPolicy is the images stanza's pull_policy (R33, v1.84): the
 	// node's default for a service that declares none. "" when the file or
 	// the stanza is absent, which means runtime.PullIfNotPresent.
@@ -179,6 +183,7 @@ type hclRoot struct {
 	Variables     *hclVariables        `hcl:"variables,block"`
 	DNS           *hclDNS              `hcl:"dns,block"`
 	Images        *hclImages           `hcl:"images,block"`
+	Debug         *hclDebug            `hcl:"debug,block"`
 	Auth          *hclAuth             `hcl:"auth,block"`
 	Audit         *hclAudit            `hcl:"audit,block"`
 	Dashboard     *DashboardConfig     `hcl:"dashboard,block"`
@@ -203,6 +208,12 @@ type hclRoot struct {
 type hclDNS struct {
 	Listen    string   `hcl:"listen,optional"`
 	Upstreams []string `hcl:"upstreams,optional"`
+}
+
+// hclDebug reads the debug stanza (v1.120, §16.2): the default image for a
+// debug session. No remain body, like the rest.
+type hclDebug struct {
+	Image string `hcl:"image,optional"`
 }
 
 // hclImages reads the images stanza (v1.84, §6.2 R33): the node's default for
@@ -467,6 +478,19 @@ func Parse(filename string, src []byte) (*Config, error) {
 			}
 			cfg.ImageGC = gc
 		}
+	}
+	if root.Debug != nil {
+		// Checked here so a typo is a startup error rather than a refusal
+		// the first time someone needs a debug session, which is the worst
+		// moment to learn the node's default never parsed.
+		image := strings.TrimSpace(root.Debug.Image)
+		if image != "" {
+			if _, err := runtime.NormalizeRef(image); err != nil {
+				return nil, fmt.Errorf("nodeconfig: %s: debug: image %q is not an image reference: %w",
+					filename, image, err)
+			}
+		}
+		cfg.DebugImage = image
 	}
 	if root.DNS != nil {
 		cfg.DNSListen = root.DNS.Listen

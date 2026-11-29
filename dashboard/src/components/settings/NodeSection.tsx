@@ -60,6 +60,11 @@ export function NodeSection({ node }: { node: NodeConfig }) {
             <KeyValue label="Log dir" mono>
               {node.log_dir}
             </KeyValue>
+            {node.debug_image ? (
+              <KeyValue label="Debug image" mono>
+                {node.debug_image}
+              </KeyValue>
+            ) : null}
           </CardContent>
         </Card>
 

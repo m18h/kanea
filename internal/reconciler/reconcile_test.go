@@ -31,6 +31,9 @@ type fakeDriver struct {
 	pullAuth []string
 	calls    []string
 	failWith map[string]error // action ("create:id") -> error to return
+	// imageUsers is the USER each image declares, by reference. An image
+	// absent from it runs as root, which is what most images do.
+	imageUsers map[string]runtime.User
 }
 
 func newFakeDriver() *fakeDriver {
@@ -110,6 +113,24 @@ func (f *fakeDriver) Start(_ context.Context, _, id string) error {
 	status.PID = 1000
 	f.allocs[id] = status
 	return nil
+}
+
+// ProcessUser answers the way the real driver does: a declared user is what
+// the spec says, and an undeclared one is the image's own USER.
+func (f *fakeDriver) ProcessUser(_ context.Context, _, id string) (runtime.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.record("user:" + id); err != nil {
+		return runtime.User{}, err
+	}
+	spec, ok := f.specs[id]
+	if !ok {
+		return runtime.User{}, fmt.Errorf("%w: %s", runtime.ErrNotFound, id)
+	}
+	if spec.User != nil {
+		return *spec.User, nil
+	}
+	return f.imageUsers[spec.Image], nil
 }
 
 func (f *fakeDriver) List(_ context.Context, project string) ([]runtime.Status, error) {

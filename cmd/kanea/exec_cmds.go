@@ -19,18 +19,48 @@ import (
 // this command's: the route is marked mutating, so the same wrapper that
 // guards every other mutation guards this one, and the audit entry records the
 // command that was asked for whether or not the session established.
-func runExec(args []string) error {
-	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
+func runExec(args []string) error { return runAttach(args, false) }
+
+// runDebug is `kanea debug` (PRD §16.2, v1.120): the same session in a debug
+// container beside the task, for an image that carries nothing to exec.
+func runDebug(args []string) error { return runAttach(args, true) }
+
+// runAttach is both commands. They differ in where the command runs and in
+// one default: a debug session with no command is a shell with a terminal,
+// because that is the only thing asking for one with no command can mean.
+func runAttach(args []string, debug bool) error {
+	name := "exec"
+	if debug {
+		name = "debug"
+	}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	ep := endpointFlags(fs)
 	project := fs.String("project", "", "project name")
 	alloc := fs.String("alloc", "", "alloc id (default: the first running alloc of the service)")
 	user := fs.String("user", "", "numeric uid to run as (default: the workload's own)")
 	interactive := fs.Bool("it", false, "allocate a terminal and forward stdin (a shell needs this)")
+	image := new(string)
+	if debug {
+		image = fs.String("image", "", "debug image (default: debug { image } in the node's kanea.hcl)")
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	service, command, err := splitExecArgs(fs.Args())
+	var (
+		service string
+		command []string
+		err     error
+	)
+	tty := *interactive
+	if debug {
+		service, command, err = splitDebugArgs(fs.Args())
+		if err == nil && command == nil {
+			command, tty = []string{"sh"}, true
+		}
+	} else {
+		service, command, err = splitExecArgs(fs.Args())
+	}
 	if err != nil {
 		return err
 	}
@@ -66,7 +96,7 @@ func runExec(args []string) error {
 
 	code, err := client.Exec(ctx, api.ExecOptions{
 		Project: svc.Project, Alloc: target, Command: command,
-		TTY: *interactive, User: *user,
+		TTY: tty, User: *user, Debug: debug, Image: *image,
 		Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr,
 	})
 	if err != nil {
@@ -79,6 +109,31 @@ func runExec(args []string) error {
 		return &exitCodeError{code: int(code)}
 	}
 	return nil
+}
+
+// splitDebugArgs is splitExecArgs for `kanea debug`, where the command is
+// optional: a nil command asks the caller for a shell. The `--` rule is the
+// same, for the same reason.
+func splitDebugArgs(args []string) (service string, command []string, err error) {
+	if len(args) == 0 {
+		return "", nil, errors.New(
+			"usage: kanea debug [--project P] [--image REF] [-it] <[project/]service> [-- <command> [args…]]")
+	}
+	service = args[0]
+	rest := args[1:]
+	if len(rest) == 0 {
+		return service, nil, nil
+	}
+	if rest[0] != "--" {
+		return "", nil, fmt.Errorf(
+			"put the command after `--`, so its flags are not read as kanea's: "+
+				"kanea debug %s -- %s", service, strings.Join(rest, " "))
+	}
+	command = rest[1:]
+	if len(command) == 0 {
+		return "", nil, errors.New("nothing after `--`")
+	}
+	return service, command, nil
 }
 
 // splitExecArgs separates the service from the command after `--`.

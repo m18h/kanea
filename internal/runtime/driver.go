@@ -154,6 +154,10 @@ type AllocSpec struct {
 	// alloc's namespace rather than one derived from this container's ID. An
 	// init spec carries no Devices and no granted sockets, and Validate says so.
 	Init *InitMeta
+	// Debug marks this spec as a debug session's container (PRD §16.2,
+	// v1.120): its labels and hostname name the alloc, and it joins the task's
+	// PID and IPC namespaces. Only DebugStream builds one.
+	Debug *DebugMeta
 }
 
 // User is the uid/gid an alloc's process runs as (PRD §6.2 R23).
@@ -246,13 +250,18 @@ type Status struct {
 	// declared none (unbounded, R11 v1.58). It is what separates "exceeded its
 	// own limit" from "hit the node's collective ceiling" (§5.2.11).
 	MemoryLimit uint64
-	// Role is RoleInit for one of an alloc's init containers (PRD §6.2 R32)
-	// and empty for an alloc's own task.
+	// Role is RoleInit for one of an alloc's init containers (PRD §6.2 R32),
+	// RoleDebug for a debug session's container (v1.120), and empty for an
+	// alloc's own task.
 	//
 	// Empty means "the alloc's task", never "unknown": every container created
 	// before v1.84 carries no such label, and reading absence as unknown would
 	// make an upgrade forget what every running container is.
 	Role string
+	// Session reports that this process holds the session a debug container
+	// belongs to. False on one is "nobody's": the session ended without
+	// removing it, or the daemon that held it is gone.
+	Session bool
 }
 
 // IsInit reports whether this status describes an init container rather than
@@ -260,6 +269,10 @@ type Status struct {
 // an init container has no alloc record, so anything reasoning about allocs
 // would read a running migration as an orphan and destroy it.
 func (s Status) IsInit() bool { return s.Role == RoleInit }
+
+// IsDebug reports whether this status describes a debug session's container.
+// The same rule as IsInit and for the same reason: it has no alloc record.
+func (s Status) IsDebug() bool { return s.Role == RoleDebug }
 
 // ExecOptions describes an attached exec.
 //
@@ -320,6 +333,11 @@ type Driver interface {
 	Create(ctx context.Context, spec AllocSpec) error
 	// Start runs a created alloc.
 	Start(ctx context.Context, project, id string) error
+	// ProcessUser reports the uid and gid a created container's process runs
+	// as: the spec's own user, or what the image's USER resolved to when the
+	// spec declared none (PRD §6.2 R3, v1.119). ErrNotFound if there is no
+	// such container.
+	ProcessUser(ctx context.Context, project, id string) (User, error)
 	// Status reports one alloc, or ErrNotFound.
 	Status(ctx context.Context, project, id string) (Status, error)
 	// List reports every alloc in a project's namespace.
@@ -334,6 +352,11 @@ type Driver interface {
 	// ExecStream runs a command with its streams attached: the debug shell of
 	// PRD §16.2, as opposed to the health check above, which discards output.
 	ExecStream(ctx context.Context, project, id string, opts ExecOptions) (uint32, error)
+	// DebugStream runs a command in a short-lived container beside a running
+	// alloc, joined to its network, PID and IPC namespaces, and removes the
+	// container when the session ends (PRD §16.2, v1.120). For an image that
+	// carries nothing ExecStream could run.
+	DebugStream(ctx context.Context, project, id string, opts DebugOptions) (uint32, error)
 	// Wait blocks until the alloc exits or the context is cancelled.
 	Wait(ctx context.Context, project, id string) (Exit, error)
 	// Exits streams task exits for a project: the reconciler's crash signal,

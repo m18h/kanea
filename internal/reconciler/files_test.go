@@ -416,3 +416,28 @@ func TestAnInitStepBindsItsOwnCopyOfASecretBearingFile(t *testing.T) {
 		t.Errorf("a plain file was copied per step: %q", sources["/etc/plain.conf"])
 	}
 }
+
+// TestASecretBearingFileFollowsTheImagesUser. R35's file is "owned by the
+// reading container", and a container with no user block is whoever its image
+// says it is (v1.119).
+func TestASecretBearingFileFollowsTheImagesUser(t *testing.T) {
+	h, _, tmpfs := filesHarness(t, fakeSecrets{"secret:shop/pw": []byte("v")})
+
+	nonce := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	d := desired(1)
+	d.Files = []reconciler.FileMount{{
+		Name: "pgpass", Path: "/etc/pgpass",
+		Content:    []byte("pw=" + secrets.PlaceholderText(nonce, 0)),
+		SecretRefs: []string{"secret:shop/pw"}, Nonce: nonce,
+	}}
+	user := imageUser()
+	h.driver.imageUsers = map[string]runtime.User{d.Image: user}
+	h.setDesired(t, d)
+	if res := h.reconcile(t); res.Failed != 0 {
+		t.Fatalf("failed = %d, want the alloc to start", res.Failed)
+	}
+
+	allocID := reconciler.AllocID("shop", "web", 0)
+	assertCallOrder(t, h.driver.calls, "create:"+allocID, "user:"+allocID, "start:"+allocID)
+	assertOwnedBy(t, filepath.Join(tmpfs, allocID, "pgpass"), user)
+}
