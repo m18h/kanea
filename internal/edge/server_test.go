@@ -304,9 +304,17 @@ func TestServerRedirectsOnlyCoveredHosts(t *testing.T) {
 		t.Errorf("covered host = %d, want 308", code)
 	}
 
-	code, body := getWith(t, noRedirect, plain+"/", "bare.example.com")
-	if code != http.StatusOK || body != "plaintext" {
-		t.Errorf("uncovered host = %d %q, want a plaintext 200", code, body)
+	// Waited for, not asked once. The redirect above needs only the certificate
+	// bundle, and the routes are a second file polled on its own: a 308 for the
+	// covered host does not mean the route table has loaded, and until it has
+	// this host is a 404. A wrongly redirected host still fails, by timing out.
+	var body string
+	waitFor(t, func() bool {
+		code, body = getWith(t, noRedirect, plain+"/", "bare.example.com")
+		return code == http.StatusOK
+	}, "the uncovered host never answered a plaintext 200")
+	if body != "plaintext" {
+		t.Errorf("uncovered host answered %q, want the upstream's plaintext body", body)
 	}
 }
 
