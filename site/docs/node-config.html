@@ -94,6 +94,7 @@
           <tr><td><a href="#nodeconfig-dns"><code>dns</code></a></td><td>The internal resolver's address and its upstream resolvers.</td></tr>
           <tr><td><a href="#nodeconfig-storage"><code>storage</code></a></td><td>Where local volumes live and which host directories a spec may mount.</td></tr>
           <tr><td><a href="#nodeconfig-images"><code>images</code></a></td><td>The default pull policy and image garbage collection.</td></tr>
+          <tr><td><a href="#nodeconfig-debug"><code>debug</code></a></td><td>The default image for debug sessions.</td></tr>
           <tr><td><a href="#nodeconfig-containerd"><code>containerd</code></a></td><td>The containerd socket.</td></tr>
           <tr><td><a href="#nodeconfig-metrics"><code>metrics</code></a></td><td>Where and how often metrics are scraped.</td></tr>
           <tr><td><a href="#nodeconfig-scaling"><code>scaling</code></a></td><td>Whether autoscaling acts.</td></tr>
@@ -409,6 +410,23 @@
       A node whose <code>pull_policy</code> is <code>"never"</code> collects nothing, because
       a preloaded image cannot be pulled again. <code>kanea images</code> lists what the node
       holds and can run one sweep on demand; see <a href="cli.html#cli-images">the CLI reference</a>.
+    </p>
+
+    <h2 id="nodeconfig-debug">debug: the debug image</h2>
+
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Attribute</th><th>Type</th><th>Default</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td><code>image</code></td><td>string</td><td>none</td><td>The image <a href="cli.html#cli-debug"><code>kanea debug</code></a> and the dashboard's debug shell use when a session names none.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>
+      Without it, every debug session must name its image. The image is pulled anonymously
+      under <a href="#nodeconfig-images"><code>images.pull_policy</code></a>, so on a
+      <code>"never"</code> node it must already be present.
     </p>
 
     <h2 id="nodeconfig-containerd">containerd</h2>
@@ -946,6 +964,10 @@ journalctl -u kanead -n 20</pre>
     <span class="k">min_age</span>  = <span class="s">"48h"</span>                     <span class="c"># floor 1h</span>
     <span class="k">keep</span>     = 2
   }
+}
+
+<span class="k">debug</span> {
+  <span class="k">image</span> = <span class="s">"busybox:1.36"</span>              <span class="c"># no default; what `kanea debug` runs when a session names no image</span>
 }
 
 <span class="k">containerd</span> {

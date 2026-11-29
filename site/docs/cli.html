@@ -674,6 +674,68 @@ kanea run --image=nginx:1.27-alpine --name=web --project=demo [--count=1]</pre>
       The <code>--</code> is required. The command crosses the wire as separate arguments and
       is never re-split from one string.
     </p>
+    <p>
+      An image with no shell has nothing for <code>kanea exec -- sh</code> to run. Use
+      <a href="#cli-debug"><code>kanea debug</code></a> for those.
+    </p>
+
+    <h3 id="cli-debug"><code>kanea debug</code></h3>
+    <p>
+      Starts a short-lived debug container beside a running alloc's task and runs a command
+      in it. It is for an image with no shell, such as a distroless or scratch image, where
+      <code>kanea exec</code> has nothing to run. Admin-only, and audited like
+      <code>kanea exec</code>; the audit entry records the image. Client command.
+    </p>
+    <pre class="plain">kanea debug [--project=P] [--alloc=ID] [--image=REF] [--user=UID] [-it] &lt;[project/]service&gt; [-- &lt;command&gt; [args…]]</pre>
+    <div class="tablewrap"><table>
+      <thead><tr><th>Flag</th><th>Default</th><th>Meaning</th></tr></thead>
+      <tbody>
+        <tr><td><code>--project</code></td><td>-</td><td>Project name, for a bare service name.</td></tr>
+        <tr><td><code>--alloc</code></td><td>first running alloc</td><td>Alloc id.</td></tr>
+        <tr><td><code>--image</code></td><td>the node's <a href="node-config.html#nodeconfig-debug"><code>debug.image</code></a></td><td>The image the debug container runs. With no flag and no node default, the command is refused.</td></tr>
+        <tr><td><code>--user</code></td><td>the task's own</td><td>Numeric uid to run as. Names are not resolved.</td></tr>
+        <tr><td><code>-it</code></td><td>off</td><td>Allocate a terminal and forward stdin. A shell needs it.</td></tr>
+      </tbody>
+    </table></div>
+    <pre class="plain">kanea debug --image busybox:1.36 shop/web
+kanea debug --image busybox:1.36 shop/web -- ls /proc/1/root/etc</pre>
+    <p>
+      With no command it runs <code>sh</code> with a terminal. A command follows
+      <code>--</code>, as it does for <code>kanea exec</code>.
+    </p>
+    <p>
+      The debug container is a separate container, not a process in the task's container.
+      It joins the task's network, PID and IPC namespaces, so it sees the task's processes
+      and reaches the same addresses. It gets the task's <code>/etc/resolv.conf</code>, so
+      internal names resolve as they do for the task.
+    </p>
+    <p>
+      It does not share the task's mount namespace: its root filesystem is the debug
+      image's. The task's files, volumes and secret files are at <code>/proc/1/root</code>.
+    </p>
+    <p>
+      It runs as the task's uid and gid with the task's capabilities, which is what makes
+      <code>/proc/1/root</code> readable. A <code>--user</code> other than the task's uid
+      generally cannot read <code>/proc/1/root</code>.
+    </p>
+    <p>
+      It has its own cgroup, limited to 256 MiB of memory and 64 processes. That does not
+      count against the alloc's own limits.
+    </p>
+    <p>
+      The session ends when the command exits, the client disconnects or the task stops,
+      and the container is then removed. A restart of kanead ends every session.
+    </p>
+    <p>
+      The image is pulled anonymously, under the node's
+      <a href="node-config.html#nodeconfig-images"><code>images.pull_policy</code></a>. On
+      a <code>"never"</code> node it must already be present. No registry credential is
+      used for it, so an image in a private registry has to be on the node beforehand.
+    </p>
+    <p>
+      The alloc must be running. A wasm function is refused, as it is for
+      <code>kanea exec</code>.
+    </p>
 
     <h3 id="cli-functions"><code>kanea functions</code></h3>
     <p>

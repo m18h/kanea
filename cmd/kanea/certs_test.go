@@ -73,7 +73,7 @@ func TestSyncCertificatesDeliversTheListenerCertificate(t *testing.T) {
 
 	emit := func(notify.Event) {}
 	if err := syncCertificates(context.Background(), c, st,
-		"", string(certsource.ModeSelfSigned), discard, emit, map[string]time.Time{}); err != nil {
+		"", string(certsource.ModeSelfSigned), discard, emit, newCertAnnouncer(time.Now())); err != nil {
 		t.Fatalf("sync: %v", err)
 	}
 
@@ -101,7 +101,7 @@ func TestSyncCertificatesDeliversTheListenerCertificate(t *testing.T) {
 	// certificate is re-delivered without a reissue.
 	before := leaf.SerialNumber.String()
 	if err := syncCertificates(context.Background(), c, st,
-		"", string(certsource.ModeSelfSigned), discard, emit, map[string]time.Time{}); err != nil {
+		"", string(certsource.ModeSelfSigned), discard, emit, newCertAnnouncer(time.Now())); err != nil {
 		t.Fatalf("second sync: %v", err)
 	}
 	pair, err = c.listener.GetCertificate(nil)

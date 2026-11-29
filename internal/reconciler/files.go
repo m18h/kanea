@@ -59,6 +59,9 @@ type allocFiles struct {
 	// InitMounts is keyed by step name; absent when that step needs no
 	// override, which is every step of a service with no secret-bearing file.
 	InitMounts map[string][]runtime.Mount
+	// pending is the secret-bearing files written for a container that
+	// declared no user, which claimFiles hands over once that container exists.
+	pending pendingOwners
 }
 
 // ensureFiles materialises a service's files for one alloc.
@@ -116,11 +119,17 @@ func (r *Reconciler) ensureFiles(ctx context.Context, d Desired, allocID string)
 		if !f.HasSecrets() {
 			continue
 		}
+		if d.User == nil {
+			out.pending.add(taskReader, source)
+		}
 		for _, step := range d.Init {
 			stepSource, err := r.writeFile(d, f, body, step.User, secretDir,
 				filepath.Join("init", step.Name))
 			if err != nil {
 				return allocFiles{}, err
+			}
+			if step.User == nil {
+				out.pending.add(step.Name, stepSource)
 			}
 			if out.InitMounts == nil {
 				out.InitMounts = map[string][]runtime.Mount{}
@@ -216,13 +225,13 @@ func (r *Reconciler) writeFile(
 	}
 	// Owned by its reader, materializeSecrets' rule: a file 0400 owned by
 	// somebody else reads as a missing credential rather than as a permission
-	// problem. Written 0400 root-owned first, so it is unreadable in between.
-	uid, gid := 0, 0
+	// problem. Written 0400 by the daemon first, so it is unreadable in
+	// between - and it stays that way for a reader that declared no user,
+	// until claimFiles learns who its image runs as (v1.119).
 	if reader != nil {
-		uid, gid = int(reader.UID), int(reader.GID)
-	}
-	if err := os.Chown(path, uid, gid); err != nil {
-		return "", fmt.Errorf("file %q: %w", f.Name, err)
+		if err := os.Chown(path, int(reader.UID), int(reader.GID)); err != nil {
+			return "", fmt.Errorf("file %q: %w", f.Name, err)
+		}
 	}
 	return path, nil
 }

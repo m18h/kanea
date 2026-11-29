@@ -36,6 +36,7 @@ type Driver interface {
 	EnsureImage(ctx context.Context, img runtime.ImageRef) (string, error)
 	Create(ctx context.Context, spec runtime.AllocSpec) error
 	Start(ctx context.Context, project, id string) error
+	ProcessUser(ctx context.Context, project, id string) (runtime.User, error)
 	List(ctx context.Context, project string) ([]runtime.Status, error)
 	Stop(ctx context.Context, project, id string, grace time.Duration) error
 	Remove(ctx context.Context, project, id string) error
@@ -1238,6 +1239,14 @@ func (r *Reconciler) create(ctx context.Context, desired Desired, action Action)
 	if err := r.driver.Create(ctx, spec); err != nil {
 		return failedAt(phaseCreate, err)
 	}
+	// Between create and start, and nowhere else: this is when the uid of a
+	// task with no user block is first known, and the last moment before it
+	// reads its credentials (R3, v1.119).
+	if phase, err := r.claimFiles(ctx, desired.Project, spec.ID, taskReader, sec, files); err != nil {
+		// Removed rather than left created: the planner starts a created
+		// container it finds, and this one would start unable to read them.
+		return failedAt(phase, errors.Join(err, r.driver.Remove(ctx, desired.Project, spec.ID)))
+	}
 	if err := r.driver.Start(ctx, desired.Project, spec.ID); err != nil {
 		return failedAt(phaseStart, err)
 	}
@@ -1664,10 +1673,35 @@ func (r *Reconciler) loadActual(
 				inits[s.ID] = InitStatus{Status: s, Project: project, AllocID: allocID}
 				continue
 			}
+			// A debug session's container (PRD §16.2, v1.120) is the same
+			// hazard from the other side: it has no alloc record either, so
+			// in Actual it would be planned away as an orphan alloc in the
+			// middle of someone's session. The session owns it; this only
+			// removes one that nobody holds any more, which after a kanead
+			// restart is every one of them.
+			if s.IsDebug() {
+				if !s.Session {
+					r.reapDebug(ctx, project, s.ID)
+				}
+				continue
+			}
 			out[s.ID] = s
 		}
 	}
 	return out, inits, nil
+}
+
+// reapDebug removes a debug container no session holds. A failure is logged
+// and retried by the next pass: the container's processes are already dead or
+// dying with their session, so what is left is a snapshot, not a workload.
+func (r *Reconciler) reapDebug(ctx context.Context, project, id string) {
+	if err := r.driver.Remove(ctx, project, id); err != nil {
+		r.log.Warn("cannot remove a leftover debug container",
+			"project", project, "container", id, "error", err)
+		return
+	}
+	r.log.Info("removed a debug container no session holds",
+		"project", project, "container", id)
 }
 
 func desiredFor(w World, action Action) (Desired, bool) {

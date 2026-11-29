@@ -55,6 +55,7 @@ var commands = []command{
 	{"status", "service and platform status", runStatus},
 	{"logs", "stream service logs", runLogs},
 	{"exec", "debug shell into an alloc (admin-only, audited)", runExec},
+	{"debug", "debug container beside an alloc, for an image with no shell (admin-only, audited)", runDebug},
 	{"scale", "manually scale a service", runScale},
 	{"build", "trigger a build pipeline", runBuild},
 	{"functions", "wasm functions: list (triggers, invocation rate, status)", runFunctions},

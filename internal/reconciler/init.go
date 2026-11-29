@@ -516,6 +516,7 @@ func (r *Reconciler) startInitStep(
 			return failedAt(phaseCreate, wrapInitError(step, ordinal, len(d.Init), err))
 		}
 	}
+	created := true
 	if err := r.driver.Create(ctx, spec); err != nil {
 		// A step that already exists is the crash window, not a conflict: kanead
 		// died between starting it and writing the record. Adopt it - the record
@@ -524,8 +525,25 @@ func (r *Reconciler) startInitStep(
 		if !errors.Is(err, runtime.ErrAlreadyExists) {
 			return failedAt(phaseCreate, wrapInitError(step, ordinal, len(d.Init), err))
 		}
-	} else if err := r.driver.Start(ctx, d.Project, spec.ID); err != nil {
-		return failedAt(phaseStart, wrapInitError(step, ordinal, len(d.Init), err))
+		created = false
+	}
+	// The step's files follow its image's USER when it declares none (R3,
+	// v1.119). For an adopted step as well: prepareAlloc rebuilt the tree
+	// before this found the container existing, so its files are the daemon's
+	// again.
+	if phase, err := r.claimFiles(ctx, d.Project, spec.ID, step.Name, sec, files); err != nil {
+		err = wrapInitError(step, ordinal, len(d.Init), err)
+		if created {
+			// Not left created, for create()'s reason. An adopted step is
+			// somebody else's to remove.
+			err = errors.Join(err, r.driver.Remove(ctx, d.Project, spec.ID))
+		}
+		return failedAt(phase, err)
+	}
+	if created {
+		if err := r.driver.Start(ctx, d.Project, spec.ID); err != nil {
+			return failedAt(phaseStart, wrapInitError(step, ordinal, len(d.Init), err))
+		}
 	}
 
 	return r.stampInitStep(ctx, d, action, ordinal, step.Name)

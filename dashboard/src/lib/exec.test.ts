@@ -85,6 +85,37 @@ describe('execURL', () => {
   })
 })
 
+describe('execURL debug sessions', () => {
+  const base = { project: 'shop', alloc: 'a-0', command: ['sh'], tty: true }
+  const params = (url: string) => new URL(url.replace(/^ws/, 'http')).searchParams
+
+  it('leaves the URL exactly as it was when no debug session is asked for', () => {
+    expect(execURL(base)).toBe(
+      `ws://${window.location.host}/v1/exec?project=shop&alloc=a-0&command=sh&tty=true`,
+    )
+  })
+
+  it('names the image, trimmed and escaped, beside debug=true', () => {
+    const url = execURL({ ...base, debug: { image: ' ghcr.io/acme/tools:1 & co ' } })
+    const q = params(url)
+    expect(q.get('debug')).toBe('true')
+    expect(q.get('image')).toBe('ghcr.io/acme/tools:1 & co')
+    expect(q.getAll('command')).toEqual(['sh'])
+  })
+
+  it('sends debug=true alone so the node default applies', () => {
+    const q = params(execURL({ ...base, debug: {} }))
+    expect(q.get('debug')).toBe('true')
+    expect(q.has('image')).toBe(false)
+  })
+
+  it('omits an image that is only whitespace', () => {
+    const q = params(execURL({ ...base, debug: { image: '   ' } }))
+    expect(q.get('debug')).toBe('true')
+    expect(q.has('image')).toBe(false)
+  })
+})
+
 describe('ExecSession', () => {
   it('offers the negotiable subprotocol beside the CSRF entry', () => {
     const { ws } = connect('tok123')

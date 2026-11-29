@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
+  Bug,
   ExternalLink,
   Loader2,
   Minus,
@@ -18,6 +19,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog } from '@/components/ui/dialog'
+import { Input, Label } from '@/components/ui/input'
 import { ChartSkeleton, TableSkeleton } from '@/components/Skeletons'
 import { Table, TBody, TD, TH, THead, TR } from '@/components/ui/table'
 import { BackChip } from '@/components/BackChip'
@@ -48,6 +50,7 @@ import {
   allocsResponseSchema,
   deleteService,
   fetchEvents,
+  fetchSettings,
   restartService,
   scaleService,
   servicesResponseSchema,
@@ -1042,6 +1045,86 @@ function StatsPanel({
   )
 }
 
+/**
+ * DebugShellDialog starts a debug session beside one alloc: for images with
+ * no shell of their own. It asks for the image first, prefilled with the
+ * node's default, and only then mounts the terminal; closing it returns to
+ * the question, so the next opening never silently reuses the last image.
+ */
+function DebugShellDialog({
+  alloc,
+  open,
+  onClose,
+}: {
+  alloc: Alloc
+  open: boolean
+  onClose: () => void
+}) {
+  // The settings view the Settings page reads, under the same key: one cache
+  // entry, fetched only once someone actually opens this dialog.
+  const settings = useQuery({
+    queryKey: ['settings'],
+    queryFn: ({ signal }) => fetchSettings(signal),
+    enabled: open,
+  })
+  const nodeDefault = settings.data?.node.debug_image ?? ''
+  // null until the admin types: the node default can arrive after the dialog.
+  const [typed, setTyped] = useState<string | null>(null)
+  const [target, setTarget] = useState<{ image?: string } | null>(null)
+  const image = (typed ?? nodeDefault).trim()
+  const inputId = `debug-image-${alloc.id}`
+
+  const close = () => {
+    setTyped(null)
+    setTarget(null)
+    onClose()
+  }
+
+  return (
+    <Dialog
+      open={open}
+      onClose={close}
+      // Escape belongs to the terminal once a session is running.
+      dismissable={target === null}
+      title={<span className="font-mono">{alloc.id} · debug</span>}
+      className="h-[70vh] w-[90vw] max-w-4xl"
+    >
+      {!open ? null : target !== null ? (
+        <ExecTerminal project={alloc.project} alloc={alloc.id} debug={target} />
+      ) : (
+        <form
+          className="max-w-xl space-y-3 text-left"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (image === '' && nodeDefault === '') return
+            setTarget(image === '' ? {} : { image })
+          }}
+        >
+          <div className="space-y-1.5">
+            <Label htmlFor={inputId}>Debug image</Label>
+            <Input
+              id={inputId}
+              className="font-mono"
+              value={typed ?? nodeDefault}
+              placeholder={nodeDefault || 'busybox:1.36'}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            The container joins the task's network, PID and IPC namespaces; the task's files
+            are at <code className="font-mono">/proc/1/root</code>.
+          </p>
+          <Button type="submit" size="sm" disabled={image === '' && nodeDefault === ''}>
+            Open
+          </Button>
+        </form>
+      )}
+    </Dialog>
+  )
+}
+
 /** AllocRow is one alloc, with its own resource history. */
 /**
  * AllocRow is one container: id (with the leader's init steps beneath),
@@ -1065,6 +1148,7 @@ function AllocRow({
   const { session } = useSession()
   const admin = session?.role === 'admin'
   const [shellOpen, setShellOpen] = useState(false)
+  const [debugOpen, setDebugOpen] = useState(false)
 
   return (
     <TR>
@@ -1141,6 +1225,20 @@ function AllocRow({
                     chunk) exist exactly while someone is looking at them. */}
                 {shellOpen ? <ExecTerminal project={alloc.project} alloc={alloc.id} /> : null}
               </Dialog>
+              <button
+                type="button"
+                aria-label={`Debug shell into ${alloc.id}`}
+                title="Open a debug shell (for images with no shell)"
+                className="rounded-md border border-border p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                onClick={() => setDebugOpen(true)}
+              >
+                <Bug size={13} aria-hidden />
+              </button>
+              <DebugShellDialog
+                alloc={alloc}
+                open={debugOpen}
+                onClose={() => setDebugOpen(false)}
+              />
             </>
           ) : null}
         </div>

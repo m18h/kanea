@@ -32,6 +32,11 @@ type ExecOptions struct {
 	// wants.
 	TTY  bool
 	User string
+	// Debug runs the command in a debug container beside the task rather than
+	// in the task itself (PRD §16.2, v1.120), for an image with no shell.
+	Debug bool
+	// Image is the debug image. Empty asks for the node's default.
+	Image string
 
 	Stdin          io.Reader
 	Stdout, Stderr io.Writer
@@ -94,8 +99,7 @@ const maxExecFrameBytes = (1 << 20) + 1
 
 // dialExec opens the websocket over the daemon's transport.
 func (c *Client) dialExec(ctx context.Context, opts ExecOptions) (*websocket.Conn, error) {
-	target := c.wsURL(PathExec) + "?" +
-		ExecQuery(opts.Project, opts.Alloc, opts.Command, opts.TTY, opts.User)
+	target := c.wsURL(PathExec) + "?" + execQuery(opts)
 
 	conn, resp, err := websocket.Dial(ctx, target, &websocket.DialOptions{
 		// The client's own transport, so an exec goes over the same unix socket

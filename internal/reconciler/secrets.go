@@ -71,6 +71,9 @@ type allocSecrets struct {
 	InitEnv map[string]map[string]string
 	// Mount presents the tree read-only at the same path it has on the host.
 	Mount *runtime.Mount
+	// pending is the files written for a container that declared no user,
+	// which claimFiles hands over once that container exists.
+	pending pendingOwners
 }
 
 // ensureSecrets resolves an alloc's env references - the task's and every init
@@ -139,21 +142,27 @@ func (r *Reconciler) ensureSecrets(
 	}
 
 	if len(taskRefs) > 0 {
-		env, err := r.materializeSecrets(ctx, dir, allocID, "", d.Env, taskRefs, d.User)
+		env, written, err := r.materializeSecrets(ctx, dir, allocID, "", d.Env, taskRefs, d.User)
 		if err != nil {
 			return allocSecrets{}, err
 		}
 		out.Env = env
+		if d.User == nil {
+			out.pending.add(taskReader, written...)
+		}
 	}
 	for _, init := range d.Init {
 		refs, ok := initRefs[init.Name]
 		if !ok {
 			continue
 		}
-		env, err := r.materializeSecrets(
+		env, written, err := r.materializeSecrets(
 			ctx, dir, allocID, filepath.Join("init", init.Name), init.Env, refs, init.User)
 		if err != nil {
 			return allocSecrets{}, err
+		}
+		if init.User == nil {
+			out.pending.add(init.Name, written...)
 		}
 		if out.InitEnv == nil {
 			out.InitEnv = map[string]map[string]string{}
@@ -172,29 +181,30 @@ func (r *Reconciler) ensureSecrets(
 }
 
 // materializeSecrets writes one container's referenced secrets under subdir of
-// the alloc's tree and returns its effective environment.
+// the alloc's tree and returns its effective environment and the host paths of
+// the files it wrote.
 //
 // user is that container's own, because the files it writes are 0400 owned by
 // whoever has to read them: a probe or a step running as a different uid than
 // the task would otherwise get a file it cannot open, which reads as a missing
 // credential rather than as a permission problem.
+//
+// A nil user is not root. It is a container that runs as its image's USER,
+// which nothing knows until the container exists, so its files are left the
+// daemon's and the caller queues them for claimFiles (v1.119).
 func (r *Reconciler) materializeSecrets(
 	ctx context.Context, dir, allocID, subdir string,
 	declared map[string]string, refs []envSecretRef, user *runtime.User,
-) (map[string]string, error) {
-	uid, gid := 0, 0
-	if user != nil {
-		uid, gid = int(user.UID), int(user.GID)
-	}
-
+) (map[string]string, []string, error) {
 	env := make(map[string]string, len(declared))
 	for k, v := range declared {
 		env[k] = v
 	}
+	var written []string
 	for _, ref := range refs {
 		value, err := r.secrets.Resolve(ctx, ref.ref)
 		if err != nil {
-			return nil, fmt.Errorf("env %s: resolve %s: %w", ref.key, ref.ref, err)
+			return nil, nil, fmt.Errorf("env %s: resolve %s: %w", ref.key, ref.ref, err)
 		}
 		if ref.inline {
 			env[ref.key] = string(value)
@@ -203,17 +213,20 @@ func (r *Reconciler) materializeSecrets(
 		rel := filepath.Join(subdir, ref.scope, ref.name)
 		target := filepath.Join(dir, rel)
 		if err := os.MkdirAll(filepath.Dir(target), 0o711); err != nil { // #nosec G301: traversal, as above
-			return nil, fmt.Errorf("env %s: %w", ref.key, err)
+			return nil, nil, fmt.Errorf("env %s: %w", ref.key, err)
 		}
 		if err := os.WriteFile(target, value, 0o400); err != nil {
-			return nil, fmt.Errorf("env %s: %w", ref.key, err)
+			return nil, nil, fmt.Errorf("env %s: %w", ref.key, err)
 		}
-		if err := os.Chown(target, uid, gid); err != nil {
-			return nil, fmt.Errorf("env %s: %w", ref.key, err)
+		if user != nil {
+			if err := os.Chown(target, int(user.UID), int(user.GID)); err != nil {
+				return nil, nil, fmt.Errorf("env %s: %w", ref.key, err)
+			}
 		}
+		written = append(written, target)
 		env[ref.key] = filepath.Join(DefaultSecretsDir, allocID, rel)
 	}
-	return env, nil
+	return env, written, nil
 }
 
 // discardSecrets removes an alloc's directory. Files under it are 0400 and

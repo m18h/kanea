@@ -1206,6 +1206,8 @@ export const nodeConfigSchema = z.object({
   log_dir: z.string(),
   publish_ports: z.string().optional(),
   tls_default: z.string().optional(),
+  // The `debug { image = "…" }` stanza: the default image of a debug session.
+  debug_image: z.string().optional(),
 })
 
 export const settingsResponseSchema = z.object({

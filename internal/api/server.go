@@ -178,6 +178,12 @@ type ServerConfig struct {
 	// Exec attaches a debug shell to an alloc (§16.2). Nil answers 503: a
 	// daemon with no runtime driver has nothing to attach to.
 	Exec Execer
+	// DebugImage is the node's default image for a debug session (§16.2,
+	// v1.120): kanea.hcl's debug { image }. Empty means a session names its own.
+	DebugImage string
+	// DebugPullPolicy is the node's pull policy (§6.2 R33), which a debug
+	// image is pulled under like any other. Empty is if-not-present.
+	DebugPullPolicy string
 	// OIDC is the identity provider, when one is configured (§13.2). Nil leaves
 	// the provider routes answering 501 rather than 404: "this daemon has no
 	// provider" and "this daemon has no such feature" are different answers.
@@ -290,6 +296,8 @@ type Server struct {
 	breaker         BreakerSource
 	node            NodeSource
 	exec            Execer
+	debugImage      string
+	debugPullPolicy string
 	oidc            Provider
 	sessions        SessionIssuer
 	insecureCookies bool
@@ -450,6 +458,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		usage:     cfg.Usage,
 		volumeDir: cfg.VolumeDir,
 		breaker:   cfg.Breaker, node: cfg.Node, exec: cfg.Exec,
+		debugImage: cfg.DebugImage, debugPullPolicy: cfg.DebugPullPolicy,
 		insecureCookies: cfg.InsecureCookies,
 	}
 	// writeError's 5xx half logs through the daemon's logger (K-34); wired

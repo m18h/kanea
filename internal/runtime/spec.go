@@ -21,7 +21,8 @@ const MinAllocIDLength = 5
 
 // Container-label keys and roles (PRD §6.2 R32). A container with no
 // LabelRole is the alloc's own task: that is what every container created
-// before v1.84 is, so absence must never read as "unknown".
+// before v1.84 is, so absence must never read as "unknown". The third role,
+// RoleDebug, lives beside the sessions it labels (debug.go).
 const (
 	LabelRole = "kanea.role"
 	RoleInit  = "init"
@@ -146,6 +147,21 @@ func (s AllocSpec) Validate() error {
 			return fmt.Errorf("%w: init container %s has no step name", ErrInvalidSpec, s.ID)
 		}
 	}
+	if s.Debug != nil {
+		// A debug container is built by DebugStream from the task it joins,
+		// never from a job spec, so each of these is a caller bug.
+		switch {
+		case s.Init != nil:
+			return fmt.Errorf("%w: container %s is marked both init and debug", ErrInvalidSpec, s.ID)
+		case len(s.Devices) > 0:
+			return fmt.Errorf("%w: debug container %s declares devices; a debug session has no "+
+				"device grant", ErrInvalidSpec, s.ID)
+		case s.Debug.AllocID == "":
+			return fmt.Errorf("%w: debug container %s names no alloc", ErrInvalidSpec, s.ID)
+		case s.Debug.PID == 0:
+			return fmt.Errorf("%w: debug container %s names no process to join", ErrInvalidSpec, s.ID)
+		}
+	}
 	for _, d := range s.Devices {
 		if !filepath.IsAbs(d.Path) {
 			return fmt.Errorf("%w: alloc %s device %q: the path must be absolute",
@@ -190,6 +206,24 @@ func specOpts(spec AllocSpec) []oci.SpecOpts {
 	}
 	if len(spec.Mounts) > 0 {
 		opts = append(opts, oci.WithMounts(ociMounts(spec.Mounts)))
+	}
+	if spec.Debug != nil {
+		// After withHardening, which gives every container fresh PID and IPC
+		// namespaces: a debug container trades those two for the task's, which
+		// is what lets it see the task's processes and, through them, its
+		// files (PRD §16.2, v1.120). The mount, UTS and cgroup namespaces stay
+		// its own.
+		opts = append(opts,
+			oci.WithLinuxNamespace(specs.LinuxNamespace{
+				Type: specs.PIDNamespace, Path: namespacePath(spec.Debug.PID, "pid"),
+			}),
+			oci.WithLinuxNamespace(specs.LinuxNamespace{
+				Type: specs.IPCNamespace, Path: namespacePath(spec.Debug.PID, "ipc"),
+			}),
+		)
+		if spec.Debug.TTY {
+			opts = append(opts, oci.WithTTY)
+		}
 	}
 	// Devices last, and after withResources: containerd's default spec carries a
 	// deny-all device cgroup rule that withResources preserves, and an allow
@@ -269,6 +303,11 @@ func withHardening(spec AllocSpec) oci.SpecOpts {
 		// the name that lets someone correlate what they see inside a container
 		// with what they see outside it.
 		s.Hostname = spec.ID
+		if spec.Debug != nil {
+			// The alloc's name, not the session's: the prompt should say
+			// which workload this is.
+			s.Hostname = spec.Debug.AllocID
+		}
 
 		// Standard kernel-surface reduction: these are the paths a container
 		// must not read or write even with no capabilities.

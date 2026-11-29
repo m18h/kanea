@@ -115,6 +115,12 @@ images {
   }
 }
 
+# The default image for `kanea debug` and the dashboard's debug shell (v1.120).
+# Absent: a session must name its image. A session's own --image always wins.
+debug {
+  image = "busybox:1.36"
+}
+
 containerd {
   socket = "/run/kanea/containerd.sock"
 }

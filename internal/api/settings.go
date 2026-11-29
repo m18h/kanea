@@ -58,6 +58,9 @@ type NodeConfigView struct {
 	LogDir       string `json:"log_dir"`
 	PublishPorts string `json:"publish_ports,omitempty"`
 	TLSDefault   string `json:"tls_default,omitempty"`
+	// DebugImage is the debug stanza's image (§16.2, v1.120): what a debug
+	// session uses when it names none.
+	DebugImage string `json:"debug_image,omitempty"`
 }
 
 // BackupSettingsView is the effective backup configuration and where it came

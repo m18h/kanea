@@ -100,6 +100,11 @@ func TestTheAgentWiresTheAPIServersOptionalDependencies(t *testing.T) {
 		// an auto-updating service silently costs two rolling deploys again,
 		// and two runs of any init sequence (PRD v1.114).
 		"Pinner": "an apply never resolves a changed tag, so every release rolls twice (PRD v1.114)",
+		// Zero values that look like working defaults, which is what would
+		// hide the missing wire: an empty image only means "name one yourself",
+		// and an empty policy pulls on a node whose images stanza says never.
+		"DebugImage":      "kanea.hcl's debug { image } is parsed and never offered to a session (PRD v1.120)",
+		"DebugPullPolicy": "a debug image is pulled on a node whose images stanza says never (PRD v1.120)",
 	}
 
 	fset := token.NewFileSet()

@@ -52,6 +52,9 @@ type containerdDriver struct {
 	// termination can be attributed (PRD v1.68, §17). A field rather than a
 	// constant only so tests can point it at a directory they control.
 	cgroupRoot string
+	// sessions is the debug containers this process holds a session on (PRD
+	// §16.2, v1.120). Its zero value is ready to use.
+	sessions debugSessions
 }
 
 // New dials containerd and returns the driver.
@@ -150,23 +153,43 @@ func (d *containerdDriver) ResolveRemote(ctx context.Context, img ImageRef) (str
 }
 
 func (d *containerdDriver) Create(ctx context.Context, spec AllocSpec) error {
-	if err := spec.Validate(); err != nil {
+	ctx = scope(ctx, spec.Project)
+	container, err := d.newContainer(ctx, spec)
+	if err != nil {
 		return err
 	}
-	ctx = scope(ctx, spec.Project)
+	if _, err := container.NewTask(ctx, d.io(spec)); err != nil {
+		// Roll back: a container with no task is invisible to Status and would
+		// leak its snapshot.
+		return errors.Join(
+			fmt.Errorf("create task %s: %w", spec.ID, err),
+			container.Delete(ctx, containerd.WithSnapshotCleanup),
+		)
+	}
+	return nil
+}
+
+// newContainer validates a spec and creates its container, with no task yet.
+// ctx is already scoped to the project. Create and DebugStream differ only in
+// what they attach to the task, so the container is built in one place and
+// every hardening default applies to both.
+func (d *containerdDriver) newContainer(ctx context.Context, spec AllocSpec) (containerd.Container, error) {
+	if err := spec.Validate(); err != nil {
+		return nil, err
+	}
 
 	// The same expansion EnsureImage used, or the lookup misses what the pull
 	// stored under the qualified name.
 	ref, err := NormalizeRef(spec.Image)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	img, err := d.client.GetImage(ctx, ref)
 	if err != nil {
 		if errdefs.IsNotFound(err) {
-			return fmt.Errorf("image %s not pulled: %w", ref, err)
+			return nil, fmt.Errorf("image %s not pulled: %w", ref, err)
 		}
-		return fmt.Errorf("look up image %s: %w", ref, err)
+		return nil, fmt.Errorf("look up image %s: %w", ref, err)
 	}
 
 	// Image config first, then our options: hardening and limits must win over
@@ -191,20 +214,11 @@ func (d *containerdDriver) Create(ctx context.Context, spec AllocSpec) error {
 	container, err := d.client.NewContainer(ctx, spec.ID, newOpts...)
 	if err != nil {
 		if errdefs.IsAlreadyExists(err) {
-			return fmt.Errorf("%w: %s", ErrAlreadyExists, spec.ID)
+			return nil, fmt.Errorf("%w: %s", ErrAlreadyExists, spec.ID)
 		}
-		return fmt.Errorf("create container %s: %w", spec.ID, err)
+		return nil, fmt.Errorf("create container %s: %w", spec.ID, err)
 	}
-
-	if _, err := container.NewTask(ctx, d.io(spec)); err != nil {
-		// Roll back: a container with no task is invisible to Status and would
-		// leak its snapshot.
-		return errors.Join(
-			fmt.Errorf("create task %s: %w", spec.ID, err),
-			container.Delete(ctx, containerd.WithSnapshotCleanup),
-		)
-	}
-	return nil
+	return container, nil
 }
 
 // runtimeOpts selects the containerd runtime for a spec.
@@ -218,6 +232,34 @@ func runtimeOpts(spec AllocSpec) []containerd.NewContainerOpts {
 		return nil
 	}
 	return []containerd.NewContainerOpts{containerd.WithRuntime(spec.Runtime, nil)}
+}
+
+// ProcessUser reports the uid and gid a created container's process runs as.
+//
+// Read from the container's stored OCI spec, which is where Create's options
+// left the answer: a declared user (R23) exactly as the spec gave it, and
+// otherwise whatever oci.WithImageConfig resolved from the image's own USER.
+// Reading it back rather than resolving the image a second time is the point:
+// this is what runc is handed, so it cannot disagree with what runs (PRD §6.2
+// R3, v1.119). Supplementary groups are left out: the caller owns files with
+// this, and a file has one owner and one group.
+func (d *containerdDriver) ProcessUser(ctx context.Context, project, id string) (User, error) {
+	ctx = scope(ctx, project)
+	container, err := d.client.LoadContainer(ctx, id)
+	if err != nil {
+		if errdefs.IsNotFound(err) {
+			return User{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+		}
+		return User{}, fmt.Errorf("load %s: %w", id, err)
+	}
+	spec, err := container.Spec(ctx)
+	if err != nil {
+		return User{}, fmt.Errorf("spec of %s: %w", id, err)
+	}
+	if spec.Process == nil {
+		return User{}, fmt.Errorf("spec of %s has no process", id)
+	}
+	return User{UID: spec.Process.User.UID, GID: spec.Process.User.GID}, nil
 }
 
 // ImageInfo describes an image as this node's content store holds it.
@@ -368,6 +410,12 @@ func (d *containerdDriver) statusOf(ctx context.Context, container containerd.Co
 		// the same duplication withinBase gives the reconciler. Getting this
 		// wrong the other way would let planOrphans destroy a running step.
 		out.Role = RoleInit
+	}
+	if out.Role == "" && looksLikeDebugID(out.ID) {
+		out.Role = RoleDebug
+	}
+	if out.Role == RoleDebug {
+		out.Session = d.sessions.held(sessionKey(ctx, out.ID))
 	}
 
 	task, err := container.Task(ctx, nil)
@@ -688,6 +736,14 @@ func labels(spec AllocSpec) map[string]string {
 		"kanea.service": spec.Service,
 		"kanea.alloc":   spec.ID,
 	}
+	if spec.Debug != nil {
+		// Like an init container's, kanea.alloc names the alloc the session
+		// joined, and the role is what keeps a listing from reading this
+		// container as an alloc of its own (PRD §16.2, v1.120).
+		out["kanea.alloc"] = spec.Debug.AllocID
+		out[LabelRole] = RoleDebug
+		return out
+	}
 	if spec.Init == nil {
 		return out
 	}
@@ -802,12 +858,21 @@ func (d *containerdDriver) ExecStream(
 		}
 	}()
 
+	return d.attach(ctx, "exec", id, proc, opts)
+}
+
+// attach starts a created process with a person's streams on it and waits for
+// it to end. Shared by an exec and a debug session, which differ in where the
+// process lives and not at all in how a terminal is carried to it.
+func (d *containerdDriver) attach(
+	ctx context.Context, what, id string, proc containerd.Process, opts ExecOptions,
+) (uint32, error) {
 	statusC, err := proc.Wait(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("wait exec in %s: %w", id, err)
+		return 0, fmt.Errorf("wait %s in %s: %w", what, id, err)
 	}
 	if err := proc.Start(ctx); err != nil {
-		return 0, fmt.Errorf("start exec in %s: %w", id, err)
+		return 0, fmt.Errorf("start %s in %s: %w", what, id, err)
 	}
 
 	// Resizes are pumped on their own goroutine and stop when the exec does.
@@ -821,13 +886,13 @@ func (d *containerdDriver) ExecStream(
 
 	select {
 	case <-ctx.Done():
-		// The caller hung up. The deferred Delete kills the process, so a
-		// closed terminal does not leave a shell running in the container.
-		return 0, fmt.Errorf("exec in %s: %w", id, ctx.Err())
+		// The caller hung up. The caller's deferred cleanup kills the process,
+		// so a closed terminal does not leave a shell running.
+		return 0, fmt.Errorf("%s in %s: %w", what, id, ctx.Err())
 	case status := <-statusC:
 		code, _, err := status.Result()
 		if err != nil {
-			return 0, fmt.Errorf("exec in %s: %w", id, err)
+			return 0, fmt.Errorf("%s in %s: %w", what, id, err)
 		}
 		return code, nil
 	}

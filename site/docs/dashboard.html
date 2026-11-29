@@ -251,7 +251,7 @@ kanea ui --open   # and opens it in a browser</pre>
       <table>
         <thead><tr><th>Tab</th><th>Shows</th></tr></thead>
         <tbody>
-          <tr><td>Allocations</td><td>Each alloc with its state, health and restarts, a button for its logs and, for an admin, a shell into it.</td></tr>
+          <tr><td>Allocations</td><td>Each alloc with its state, health and restarts, a button for its logs and, for an admin, a shell into it and a debug shell.</td></tr>
           <tr><td>Logs</td><td>The live stream, with a filter, copy, download and a full-screen view.</td></tr>
           <tr><td>Spec</td><td>The declared image, replicas, resources, domains, published ports and dependencies.</td></tr>
           <tr><td>Events</td><td>Events for this service only.</td></tr>
@@ -259,6 +259,14 @@ kanea ui --open   # and opens it in a browser</pre>
         </tbody>
       </table>
     </div>
+    <p>
+      The debug shell is for an image with no shell of its own. It asks for an image,
+      prefilled with the node's
+      <a href="node-config.html#nodeconfig-debug"><code>debug.image</code></a>, and opens a
+      shell in a container from that image beside the task. It is
+      <a href="cli.html#cli-debug"><code>kanea debug</code></a> in the browser, with the
+      same limits.
+    </p>
     <p>The actions, for an admin:</p>
     <ul>
       <li><b>Restart</b> rolls the service through its update policy. On a service that is
