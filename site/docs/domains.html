@@ -45,6 +45,10 @@
       Give a service a public name and a certificate. Names between services on the
       node work without any setup, so most of this page is about the public side.
     </p>
+    <p>
+      No domain yet? A node with a public IP address can get names and certificates
+      <a href="#dns-sslip">through sslip.io</a>.
+    </p>
 
     <p>
       Kanea has two separate name spaces. One is internal and automatic. The other is
@@ -383,6 +387,115 @@ curl -I https://web.shop.apps.example.com</pre>
       A provided certificate that cannot be resolved leaves the service on plain HTTP.
       Kanea never substitutes a certificate from another source.
     </p>
+
+    <h2 id="dns-sslip">A public IP address and no domain</h2>
+
+    <p>
+      <a href="https://sslip.io">sslip.io</a> is a free public DNS service that answers
+      any name containing an IP address with that address. It needs no account and no
+      records. With a node at <code>203.0.113.10</code>:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Name</th><th>Resolves to</th></tr></thead>
+        <tbody>
+          <tr><td><code>203.0.113.10.sslip.io</code></td><td><code>203.0.113.10</code></td></tr>
+          <tr><td><code>web.shop.203.0.113.10.sslip.io</code></td><td><code>203.0.113.10</code></td></tr>
+          <tr><td><code>203-0-113-10.sslip.io</code></td><td><code>203.0.113.10</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      That is enough for Let's Encrypt, so every service gets a public name and a
+      trusted certificate. Use it to try Kanea or for a test node. For anything people
+      depend on, use a domain you own: the <a href="#dns-sslip-limits">limits</a> below
+      are outside your control.
+    </p>
+
+    <ol class="steps">
+      <li>
+        <h3>Open ports 80 and 443</h3>
+        <p>
+          Both must be reachable from the internet. Let's Encrypt validates each name
+          over port 80, and the edge serves HTTPS on 443.
+        </p>
+      </li>
+      <li>
+        <h3>Set the base domain and the ACME account</h3>
+        <p>
+          Use the node's own public IPv4 address in place of <code>203.0.113.10</code>.
+          Start on the staging CA: it shows whether issuance works without spending
+          anything.
+        </p>
+        <pre><code><span class="c"># /etc/kanea/kanea.hcl</span>
+<span class="k">base_domain</span> = <span class="s">"203.0.113.10.sslip.io"</span>
+
+<span class="k">acme</span> {
+  <span class="k">email</span>     = <span class="s">"you@example.com"</span>
+  <span class="k">directory</span> = <span class="s">"staging"</span>
+}</code></pre>
+      </li>
+      <li>
+        <h3>Restart kanead and check the certificates</h3>
+        <pre class="plain">sudo systemctl restart kanead
+kanea cert list</pre>
+        <p>
+          An exposed service <code>shop/web</code> is now at
+          <code>web.shop.203.0.113.10.sslip.io</code>. Its row shows
+          <code>valid</code> once the staging certificate arrives, or
+          <code>failed</code> with the CA's reason.
+        </p>
+      </li>
+      <li>
+        <h3>Switch to the production CA</h3>
+        <p>
+          Remove the <code>directory</code> line and restart kanead. It requests every
+          certificate again from the production CA, and browsers trust the result.
+        </p>
+        <pre class="plain">sudo systemctl restart kanead
+curl -I https://web.shop.203.0.113.10.sslip.io</pre>
+      </li>
+    </ol>
+
+    <h3 id="dns-sslip-names">Shorter names and the dashboard</h3>
+
+    <p>
+      A service can take the bare name, or any name under it, by listing it in its spec:
+    </p>
+    <pre><code><span class="k">expose</span> {
+  <span class="k">domains</span> = [<span class="s">"203.0.113.10.sslip.io"</span>]
+}</code></pre>
+    <p>
+      The dashboard gets a public certificate the same way, through the
+      <a href="node-config.html#nodeconfig-bind"><code>bind</code></a> stanza:
+    </p>
+    <pre><code><span class="c"># /etc/kanea/kanea.hcl</span>
+<span class="k">bind</span> {
+  <span class="k">api_addr</span>   = <span class="s">"0.0.0.0:8600"</span>
+  <span class="k">api_tls</span>    = <span class="s">"acme"</span>
+  <span class="k">api_domain</span> = <span class="s">"kanea.203.0.113.10.sslip.io"</span>
+}</code></pre>
+    <p>
+      After a restart it is at <code>https://kanea.203.0.113.10.sslip.io:8600</code>.
+      Open port 8600 as well. <code>api_domain</code> may also be a name a service
+      uses, such as the bare one: the two then share one certificate. That needs
+      Kanea v0.41.1 or later.
+    </p>
+
+    <h3 id="dns-sslip-limits">Limits</h3>
+
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Limit</th><th>What it means</th></tr></thead>
+        <tbody>
+          <tr><td>A shared certificate allowance</td><td>Let's Encrypt counts every certificate for every sslip.io user against one weekly allowance. It has run out more than once. While it is exhausted, new certificates fail with a rate-limit error and nothing on your node changes that. <code>kanea cert list</code> shows the error; kanead retries on its own.</td></tr>
+          <tr><td>Five identical certificates a week</td><td>Let's Encrypt issues the same set of names five times a week. <code>kanea cert renew</code> spends one each time.</td></tr>
+          <tr><td>No wildcard certificates</td><td>A wildcard needs DNS-01, which needs control of the DNS zone. Each service gets its own certificate.</td></tr>
+          <tr><td>The address is the name</td><td>If the node's IP address changes, every name changes with it.</td></tr>
+          <tr><td>A third party resolves your names</td><td>If sslip.io is unreachable, the names stop resolving.</td></tr>
+        </tbody>
+      </table>
+    </div>
 
     <h2 id="dns-private">Private networks and homelabs</h2>
 
