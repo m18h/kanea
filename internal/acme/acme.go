@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -208,6 +209,11 @@ func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, 
 	var out []Certificate
 	var failures []Failure
 	wanted := map[string]bool{}
+	// The names already asked for under each stored certificate, this pass.
+	// Certificates are stored by first name and `existing` is read once, so
+	// without this a second request for the same certificate would not see
+	// the first one's result and would order it again (PRD v1.118).
+	asked := map[string][]string{}
 
 	for _, req := range requests {
 		if len(req.Domains) == 0 {
@@ -215,6 +221,20 @@ func (m *Manager) Sync(ctx context.Context, requests []Request) ([]Certificate, 
 		}
 		key := req.Domains[0]
 		wanted[key] = true
+		if first, again := asked[key]; again {
+			if !slices.Equal(first, req.Domains) {
+				// Two certificates cannot be stored under one first name. Issuing
+				// this one would replace the first, and the next pass would put
+				// the first back: two orders a pass, forever.
+				err := fmt.Errorf("another request already asks for a certificate named %s, with other names (%s)",
+					key, strings.Join(first, ", "))
+				m.log.Error("certificate request refused",
+					"service", req.Service, "domains", req.Domains, "error", err)
+				failures = append(failures, Failure{Request: req, Err: err})
+			}
+			continue
+		}
+		asked[key] = req.Domains
 
 		current, have := existing[key]
 		covers := have && current.Covers(req.Domains)
