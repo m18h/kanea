@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -146,13 +147,21 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 	if err != nil {
 		return err
 	}
+	// A route may ask for the listener's own name: a dashboard on :8600 of
+	// the host a service is published on (PRD v1.118). Then the route's
+	// request is the only one and its certificate serves both. A second
+	// request for the same name is a second order at the CA.
+	sharedWithRoute := false
 	if c.listener != nil {
-		// The API listener's own certificate (PRD v1.61): a synthetic request
-		// no spec wrote, riding the same pass so issuance, renewal and events
-		// are the ones every other certificate already gets.
-		byMode[c.listener.mode] = append(byMode[c.listener.mode], certsource.Request{
-			Domains: c.listener.domains, Service: "kanead/api",
-		})
+		sharedWithRoute = requestsName(byMode[c.listener.mode], c.listener.domains)
+		if !sharedWithRoute {
+			// The API listener's own certificate (PRD v1.61): a synthetic
+			// request no spec wrote, riding the same pass so issuance, renewal
+			// and events are the ones every other certificate already gets.
+			byMode[c.listener.mode] = append(byMode[c.listener.mode], certsource.Request{
+				Domains: c.listener.domains, Service: "kanead/api",
+			})
+		}
 	}
 
 	// The renewals an operator asked for since the last pass (PRD v1.116),
@@ -199,14 +208,21 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 		}
 		rows = append(rows, certificateRows(mode, reqs, res, now)...)
 		emitCertChanges(emit, res.Certificates, seen)
-		// The listener's certificate is delivered to the listener and kept out
-		// of the edge bundle: the edge serves services, and a bundle entry no
-		// route names would be dead weight with a private key in it.
+		// The listener's certificate is delivered to the listener. One that
+		// only the listener asked for is kept out of the edge bundle: the edge
+		// serves services, and a bundle entry no route names would be dead
+		// weight with a private key in it. One a route asked for is the
+		// route's, and is published like any other (v1.118).
 		published := res.Certificates
 		if c.listener != nil && mode == c.listener.mode {
 			published = make([]certsource.Certificate, 0, len(res.Certificates))
+			delivered := false
 			for _, cert := range res.Certificates {
-				if cert.Covers(c.listener.domains) {
+				switch {
+				case sharedWithRoute && !delivered && servesAll(cert.Domains, c.listener.domains):
+					c.listener.deliver(cert, logger)
+					delivered = true
+				case !sharedWithRoute && cert.Covers(c.listener.domains):
 					c.listener.deliver(cert, logger)
 					continue
 				}
@@ -630,6 +646,37 @@ func (l *listenerCertificate) deliver(cert certsource.Certificate, logger *slog.
 			"mode", l.mode, "domains", strings.Join(l.domains, ", "),
 			"not_after", cert.NotAfter.Format(time.DateOnly))
 	}
+}
+
+// requestsName reports whether some request already asks for every one of
+// names, which is when the listener rides a route's certificate instead of
+// asking for its own (PRD v1.118).
+//
+// Literal, not wildcard-aware: these are requests, written before any
+// wildcard is planned, and a route never asks for a wildcard itself.
+func requestsName(reqs []certsource.Request, names []string) bool {
+	for _, req := range reqs {
+		all := len(names) > 0
+		for _, name := range names {
+			all = all && slices.Contains(req.Domains, name)
+		}
+		if all {
+			return true
+		}
+	}
+	return false
+}
+
+// servesAll reports whether a certificate's names cover every host. This one
+// is wildcard-aware: the certificate a route's request produced may be its
+// project's wildcard (§7.3), and that is the one to hand the listener.
+func servesAll(certNames, hosts []string) bool {
+	for _, host := range hosts {
+		if !slices.ContainsFunc(certNames, func(name string) bool { return nameServes(name, host) }) {
+			return false
+		}
+	}
+	return len(hosts) > 0
 }
 
 // CACertificate implements api.CertificateAuthority.

@@ -323,6 +323,64 @@ func TestSyncReissuesOnADirectoryChangeOrOnRequest(t *testing.T) {
 	}
 }
 
+// Certificates are stored by first name, and the stored set is read once a
+// pass. Two requests for one name (the API listener's beside a route's, PRD
+// v1.118) must therefore be one order, not two: each is one of the CA's five
+// identical certificates a week.
+func TestSyncAsksOncePerStoredCertificate(t *testing.T) {
+	now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		second     []string
+		wantFailed bool
+	}{
+		{name: "the same names again", second: []string{"web.example.com"}},
+		{name: "the same first name, other names", second: []string{"web.example.com", "www.example.com"}, wantFailed: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := New(Config{
+				Directory: "https://ca.example/directory", Email: "ops@example.com",
+				Store: &memStore{}, Solver: &fakeSolver{},
+				Now: func() time.Time { return now },
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			orders := 0
+			m.issue = func(_ context.Context, req Request) (Certificate, error) {
+				orders++
+				return Certificate{
+					Domains: req.Domains, CertPEM: "cert", KeyPEM: "key",
+					NotBefore: now, NotAfter: now.Add(90 * 24 * time.Hour), IssuedAt: now,
+				}, nil
+			}
+
+			// Forced, because that is the worst case: nothing stored could
+			// have satisfied the second request even if it had been re-read.
+			out, failures, err := m.Sync(context.Background(), []Request{
+				{Domains: []string{"web.example.com"}, Service: "shop/web", Force: true},
+				{Domains: tc.second, Service: "kanead/api", Force: true},
+			})
+			if err != nil {
+				t.Fatalf("Sync: %v", err)
+			}
+			if orders != 1 {
+				t.Errorf("orders = %d, want 1", orders)
+			}
+			if len(out) != 1 || len(out[0].Domains) != 1 {
+				t.Errorf("Sync served %+v, want the first request's certificate once", out)
+			}
+			if (len(failures) == 1) != tc.wantFailed {
+				t.Fatalf("failures = %+v, want failed = %v", failures, tc.wantFailed)
+			}
+			if tc.wantFailed && failures[0].Request.Service != "kanead/api" {
+				t.Errorf("the failure names %q, want the second request", failures[0].Request.Service)
+			}
+		})
+	}
+}
+
 // ---- fakes ----
 
 type memStore struct {

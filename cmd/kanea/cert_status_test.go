@@ -25,6 +25,8 @@ type certHarness struct {
 	c      *certificates
 	st     store.Store
 	events []notify.Event
+	// bundle is the file the edge reads.
+	bundle string
 }
 
 func newCertHarness(t *testing.T) *certHarness {
@@ -36,9 +38,8 @@ func newCertHarness(t *testing.T) *certHarness {
 	t.Cleanup(func() { _ = st.Close() })
 
 	discard := slog.New(slog.DiscardHandler)
-	publisher, err := certsource.NewPublisher(certsource.PublisherConfig{
-		Path: filepath.Join(t.TempDir(), "certs.json"), Logger: discard,
-	})
+	bundle := filepath.Join(t.TempDir(), "certs.json")
+	publisher, err := certsource.NewPublisher(certsource.PublisherConfig{Path: bundle, Logger: discard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +50,7 @@ func newCertHarness(t *testing.T) *certHarness {
 		t.Fatal(err)
 	}
 	return &certHarness{
-		st: st,
+		st: st, bundle: bundle,
 		c: &certificates{
 			sources:   []certsource.Source{selfSigned},
 			publisher: publisher,

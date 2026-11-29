@@ -143,7 +143,7 @@
           <tr><td><code>api_socket</code></td><td>string</td><td><code>/run/kanea/kanead.sock</code></td><td>The unix socket the CLI talks to.</td></tr>
           <tr><td><code>api_addr</code></td><td>string</td><td>none (socket only)</td><td>The <code>host:port</code> the API and dashboard listen on. Every other <code>api_</code> attribute except <code>api_socket</code> requires it.</td></tr>
           <tr><td><code>api_tls</code></td><td>string</td><td>derived, see below</td><td>How that listener is secured: <code>acme</code>, <code>self-signed</code>, <code>provided</code> or <code>plaintext</code>.</td></tr>
-          <tr><td><code>api_domain</code></td><td>string</td><td>none</td><td>The name on the listener's certificate. Required by <code>acme</code>, and by <code>self-signed</code> when <code>api_addr</code> binds every interface.</td></tr>
+          <tr><td><code>api_domain</code></td><td>string</td><td>none</td><td>The name on the listener's certificate. Required by <code>acme</code>, and by <code>self-signed</code> when <code>api_addr</code> binds every interface. It may be a name a service also uses: one certificate then serves both.</td></tr>
           <tr><td><code>api_cert</code></td><td>string</td><td>none</td><td>Path to your own PEM certificate, for <code>provided</code>. Always set together with <code>api_key</code>.</td></tr>
           <tr><td><code>api_key</code></td><td>string</td><td>none</td><td>Path to that certificate's private key.</td></tr>
           <tr><td><code>edge_http</code></td><td>string</td><td><code>":80"</code></td><td>The edge's public HTTP listen address.</td></tr>
