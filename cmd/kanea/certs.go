@@ -52,18 +52,16 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 	baseDomain, nodeDefault string, trigger <-chan struct{}, logger *slog.Logger,
 	emit func(notify.Event),
 ) error {
-	// What each certificate's issuance time was on the previous pass. A
-	// certificate whose IssuedAt moved was obtained during this pass, which is
-	// how "issued" and "renewed" are told apart without reaching inside a
-	// source for a callback it does not have.
-	seen := map[string]time.Time{}
+	// Which certificates a pass obtained, as opposed to loaded or simply
+	// still holds (PRD v1.121). The loop's start is its reference point.
+	announcer := newCertAnnouncer(time.Now())
 	// Consecutive failed passes, which is what the retry backs off on (PRD
 	// v1.116). The first pass counts like any other: before v1.116 a node
 	// whose very first issuance failed waited the full twelve hours.
 	failures := 0
 	pass := func() time.Duration {
 		next := certCheckInterval
-		if err := syncCertificates(ctx, c, st, baseDomain, nodeDefault, logger, emit, seen); err != nil {
+		if err := syncCertificates(ctx, c, st, baseDomain, nodeDefault, logger, emit, announcer); err != nil {
 			failures++
 			next = certRetryDelay(failures)
 			logger.Error("certificate pass failed", "error", err, "retry_in", next)
@@ -87,10 +85,11 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 	defer files.Stop()
 
 	for {
-		// An apply wakes the loop as well as the timer: a newly exposed service
-		// should get its certificate in seconds, not at the next renewal check.
-		// Deploying is also exactly when the domain is new and most likely to
-		// be misconfigured, which is when an operator is watching.
+		// A change to the Store wakes the loop as well as the timer: a newly
+		// exposed service should get its certificate in seconds, not at the
+		// next renewal check. Deploying is also exactly when the domain is new
+		// and most likely to be misconfigured, which is when an operator is
+		// watching.
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -101,9 +100,6 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 			}
 			logger.Info("provided certificates changed on disk", "path", c.provided.Path())
 		case <-trigger:
-			// An apply is somebody changing something, quite possibly the
-			// thing that was failing: the backoff starts over.
-			failures = 0
 			// Give the reconciler a moment to publish the route first. Nothing
 			// depends on it (challenges are served regardless of routing) but
 			// issuing for a service that has not converged wastes an attempt if
@@ -113,6 +109,18 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 				return ctx.Err()
 			case <-time.After(certTriggerDelay):
 			}
+			// The wake is the reconciler's, sent for every change, and most
+			// changes ask for no certificate that was not already asked for
+			// (PRD v1.122). Running a pass for those orders every failing name
+			// again and says so again, once per deploy. So nothing moves: not
+			// the timer and not the failure count, which is the whole point
+			// of having a schedule.
+			if !requestsChanged(ctx, c, st, baseDomain, nodeDefault) {
+				continue
+			}
+			// What is asked for changed, quite possibly the thing that was
+			// failing: the backoff starts over.
+			failures = 0
 		case <-c.state.wake:
 			// `kanea cert renew` (PRD v1.116). No settle delay: nothing was
 			// deployed, and the operator is waiting on the answer.
@@ -141,12 +149,15 @@ const certTriggerDelay = 3 * time.Second
 // but only after everything that could publish has.
 func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 	baseDomain, nodeDefault string, logger *slog.Logger,
-	emit func(notify.Event), seen map[string]time.Time,
+	emit func(notify.Event), announcer *certAnnouncer,
 ) error {
 	byMode, err := certRequests(ctx, st, baseDomain, nodeDefault, logger)
 	if err != nil {
 		return err
 	}
+	// What this pass was asked for, before the listener's own request and any
+	// queued renewal are added: it is what a later wake is compared against.
+	c.state.setAsked(requestsKey(byMode))
 	// A route may ask for the listener's own name: a dashboard on :8600 of
 	// the host a service is published on (PRD v1.118). Then the route's
 	// request is the only one and its certificate serves both. A second
@@ -207,7 +218,7 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 			}
 		}
 		rows = append(rows, certificateRows(mode, reqs, res, now)...)
-		emitCertChanges(emit, res.Certificates, seen)
+		announcer.announce(emit, mode, res.Certificates)
 		// The listener's certificate is delivered to the listener. One that
 		// only the listener asked for is kept out of the edge bundle: the edge
 		// serves services, and a bundle entry no route names would be dead
@@ -348,25 +359,103 @@ func (a *acmeSource) Ensure(ctx context.Context, reqs []certsource.Request) (cer
 	return res, nil
 }
 
-// emitCertChanges publishes an event for each certificate obtained this pass.
-func emitCertChanges(emit func(notify.Event), certs []acme.Certificate, seen map[string]time.Time) {
-	if emit == nil {
-		return
+// requestsKey is a canonical form of what the node is asked to hold: every
+// request under its mode, in an order that does not depend on the Store's.
+//
+// It carries every field a source reads, and a new field of
+// certsource.Request belongs here: one left out is a change the loop sleeps
+// through until the twelve-hour check. Renew is the exception. It is one
+// pass's instruction, not part of what is asked.
+func requestsKey(byMode map[certsource.Mode][]certsource.Request) string {
+	var lines []string
+	for mode, reqs := range byMode {
+		for _, r := range reqs {
+			lines = append(lines, fmt.Sprintf("%q %q %q %q %t %q",
+				mode, r.Domains, r.Service, r.Project, r.Auto, r.Name))
+		}
 	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+// requestsChanged reports whether the node is asked for certificates the last
+// pass was not asked for: a new or changed name, mode, claimant or selection
+// (PRD v1.122).
+//
+// Read silently, because certRequests warns about what it finds and the pass
+// that follows a change says it once. A Store that cannot be read answers
+// "changed": the pass then runs, and reports the error where every other one
+// is reported.
+func requestsChanged(ctx context.Context, c *certificates, st store.Store,
+	baseDomain, nodeDefault string,
+) bool {
+	byMode, err := certRequests(ctx, st, baseDomain, nodeDefault, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return true
+	}
+	return !c.state.askedSame(requestsKey(byMode))
+}
+
+// certAnnouncer decides which certificates a pass obtained, and says so.
+//
+// A source answers with every certificate in force, not with what changed,
+// and has no callback to reach into. So "obtained" is read off the issuance
+// time: a certificate whose IssuedAt moved since the previous pass was
+// renewed, and one seen for the first time was issued.
+//
+// The exception is what a daemon starts with (PRD v1.121). To a process that
+// has just started every certificate in the Store is seen for the first time,
+// and announcing those is a `cert.issued` per certificate on every restart,
+// for certificates nobody issued. A source's first answer is therefore a
+// baseline: what it holds from before the start is recorded, not announced.
+type certAnnouncer struct {
+	// started is when this daemon's certificate loop began.
+	started time.Time
+	// seen is each certificate's issuance time on the previous pass, by
+	// first name.
+	seen map[string]time.Time
+	// answered is the sources that have answered a pass. Per source, and
+	// set by an answer rather than by a pass: a source that could not run at
+	// start has shown nothing yet, and a pass-wide flag would turn its
+	// recovery into the burst this exists to remove.
+	answered map[certsource.Mode]bool
+}
+
+func newCertAnnouncer(started time.Time) *certAnnouncer {
+	return &certAnnouncer{
+		started:  started,
+		seen:     map[string]time.Time{},
+		answered: map[certsource.Mode]bool{},
+	}
+}
+
+// announce publishes an event for each certificate a source obtained this
+// pass, given everything it now holds.
+func (a *certAnnouncer) announce(emit func(notify.Event), mode certsource.Mode, certs []acme.Certificate) {
+	baseline := !a.answered[mode]
+	a.answered[mode] = true
 	for _, cert := range certs {
 		if len(cert.Domains) == 0 {
 			continue
 		}
 		primary := cert.Domains[0]
-		previous, known := seen[primary]
-		seen[primary] = cert.IssuedAt
-		if known && !cert.IssuedAt.After(previous) {
+		previous, known := a.seen[primary]
+		a.seen[primary] = cert.IssuedAt
+		switch {
+		case known && !cert.IssuedAt.After(previous):
 			continue // unchanged since the last pass
+		case !known && baseline && cert.IssuedAt.Before(a.started):
+			// Loaded, not obtained. Only a first sight in a first answer is
+			// ever silenced: a certificate obtained during this same pass
+			// was issued after the start, and one first seen on a later
+			// pass is announced whatever its age, because a provided
+			// certificate's IssuedAt is its leaf's NotBefore and an age test
+			// there would silence every newly granted one.
+			continue
 		}
-		// First time this daemon has seen it is "issued"; a later issuance for
-		// a name it already held is a renewal. A restart therefore reports the
-		// certificates it loads as issued once, which is the honest answer:
-		// it does not know what happened before it started.
+		// A renewal that falls on the first pass after a restart reads as
+		// "issued": the daemon does not know what it held before it started,
+		// and the event is true either way.
 		name := notify.EventCertIssued
 		if known {
 			name = notify.EventCertRenewed

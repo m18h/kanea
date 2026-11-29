@@ -321,8 +321,10 @@ cat /sys/fs/cgroup/kanea-workloads.slice/memory.current</pre>
     </p>
     <p>
       kanead retries a failed issuance after 15 minutes, then 30, doubling up to 12
-      hours. Each failure is a <code>cert.failed</code> event. Applying a spec or running
-      <code>kanea cert renew</code> retries at once.
+      hours. Each failure is a <code>cert.failed</code> event. Running
+      <code>kanea cert renew</code> retries at once. So does a deploy that changes what
+      certificates are asked for: a new or changed domain or TLS mode. Any other deploy
+      leaves the schedule alone.
     </p>
 
     <h3 id="troubleshoot-dashboard-tls">The dashboard fails the TLS handshake</h3>

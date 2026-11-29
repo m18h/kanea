@@ -35,6 +35,11 @@ type certState struct {
 	// next is when the next scheduled pass runs. Zero until the first pass
 	// has finished.
 	next time.Time
+	// asked is the requests the last pass ran with, in requestsKey's form,
+	// and passed says a pass has recorded one: no request at all is a real
+	// answer and an empty key (PRD v1.122).
+	asked  string
+	passed bool
 	// wake tells the loop a renewal was queued. Nil outside the daemon (a
 	// certificates value built by a test), where queueing still works and
 	// the caller runs the pass itself.
@@ -54,6 +59,21 @@ func (s *certState) setNext(at time.Time) {
 	s.mu.Lock()
 	s.next = at
 	s.mu.Unlock()
+}
+
+// setAsked records what the running pass was asked for.
+func (s *certState) setAsked(key string) {
+	s.mu.Lock()
+	s.asked, s.passed = key, true
+	s.mu.Unlock()
+}
+
+// askedSame reports whether the last pass ran with exactly these requests.
+// False before any pass: nothing has been asked for yet.
+func (s *certState) askedSame(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.passed && s.asked == key
 }
 
 // takeRenewals hands the queued renewals to a pass and empties the queue.

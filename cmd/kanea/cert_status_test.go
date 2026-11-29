@@ -64,7 +64,7 @@ func (h *certHarness) pass(t *testing.T, nodeDefault certsource.Mode) error {
 	t.Helper()
 	emit := func(e notify.Event) { h.events = append(h.events, e) }
 	return syncCertificates(context.Background(), h.c, h.st, "", string(nodeDefault),
-		slog.New(slog.DiscardHandler), emit, map[string]time.Time{})
+		slog.New(slog.DiscardHandler), emit, newCertAnnouncer(time.Now()))
 }
 
 // expose seeds a service that asks for a certificate for one name, under
