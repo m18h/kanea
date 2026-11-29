@@ -136,6 +136,10 @@ type Manager struct {
 	// issue runs one issuance. It is obtain everywhere but in this package's
 	// tests, which cannot reach a CA and still have to prove when Sync asks.
 	issue func(context.Context, Request) (Certificate, error)
+	// downloadRetry is how long to wait before each retry of a certificate
+	// download that answered 404 (PRD v1.117). A field so a test need not
+	// wait the thirty seconds a real one may.
+	downloadRetry []time.Duration
 }
 
 // ErrNotConfigured marks a manager that cannot issue anything.
@@ -172,6 +176,11 @@ func New(cfg Config) (*Manager, error) {
 		log:       cfg.Logger,
 		now:       cfg.Now,
 		caBundle:  cfg.HTTPClientCA,
+		// 30 seconds in all. Replica lag at Let's Encrypt is usually over in
+		// a second or two; the tail is for the day it is not.
+		downloadRetry: []time.Duration{
+			time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 15 * time.Second,
+		},
 	}
 	m.issue = m.obtain
 	return m, nil
@@ -291,23 +300,59 @@ func (m *Manager) obtain(ctx context.Context, req Request) (Certificate, error) 
 	if err := m.installSolver(ctx, client, req); err != nil {
 		return Certificate{}, err
 	}
+	names := strings.Join(req.Domains, ", ")
 
-	res, err := client.Certificate.Obtain(certificate.ObtainRequest{
-		Domains: req.Domains,
-		Bundle:  true, // leaf + intermediates, which is what a server must send
-	})
+	// The key is made here, not by lego (PRD v1.117). lego drops a key it
+	// generated when the order fails, and one way an order fails is after the
+	// CA has issued: with the key in hand that certificate can still be
+	// fetched, and without it it is weekly allowance spent on nothing.
+	key, err := certcrypto.GeneratePrivateKey(certificateKeyType)
 	if err != nil {
-		return Certificate{}, fmt.Errorf("obtain %s: %w", strings.Join(req.Domains, ", "), err)
+		return Certificate{}, fmt.Errorf("obtain %s: generate key: %w", names, err)
 	}
 
-	leaf, err := leafOf(res.Certificate)
+	var chain []byte
+	res, err := client.Certificate.Obtain(certificate.ObtainRequest{
+		Domains:    req.Domains,
+		PrivateKey: key,
+		Bundle:     true, // leaf + intermediates, which is what a server must send
+	})
+	if err == nil {
+		chain = res.Certificate
+	} else {
+		certURL, lost := lostDownloadURL(err, m.directory)
+		if !lost {
+			return Certificate{}, fmt.Errorf("obtain %s: %w", names, err)
+		}
+		m.log.Warn("the CA answered 404 for a certificate download; retrying the download, not the order",
+			"domains", req.Domains, "url", certURL)
+		fetch := func(u string) ([]byte, error) {
+			got, err := client.Certificate.Get(u, true)
+			if err != nil {
+				return nil, err
+			}
+			return got.Certificate, nil
+		}
+		recovered, recoverErr := recoverDownload(ctx, fetch, certURL, key, req.Domains, m.downloadRetry)
+		if recoverErr != nil {
+			// The original error is the one returned: it names the request
+			// that failed, and the retry's reason is detail beside it.
+			m.log.Warn("the certificate download was not recovered",
+				"domains", req.Domains, "url", certURL, "error", recoverErr)
+			return Certificate{}, fmt.Errorf("obtain %s: %w", names, err)
+		}
+		m.log.Info("recovered the certificate the CA had already issued", "domains", req.Domains)
+		chain = recovered
+	}
+
+	leaf, err := leafOf(chain)
 	if err != nil {
 		return Certificate{}, err
 	}
 	return Certificate{
 		Domains:   req.Domains,
-		CertPEM:   string(res.Certificate),
-		KeyPEM:    string(res.PrivateKey),
+		CertPEM:   string(chain),
+		KeyPEM:    string(certcrypto.PEMEncode(key)),
 		NotBefore: leaf.NotBefore,
 		NotAfter:  leaf.NotAfter,
 		IssuedAt:  m.now(),
@@ -448,7 +493,7 @@ func (m *Manager) client(ctx context.Context) (*lego.Client, error) {
 
 	cfg := lego.NewConfig(account)
 	cfg.CADirURL = m.directory
-	cfg.Certificate.KeyType = certcrypto.EC256
+	cfg.Certificate.KeyType = certificateKeyType
 	if len(m.caBundle) > 0 {
 		client, err := caTrustingClient(m.caBundle)
 		if err != nil {
