@@ -1309,6 +1309,48 @@ every client here is an alloc on this node whose address the datapath assigned
 and whose identity is already enforced, so the attacker it would defend against
 is one that has already reached a workload.
 
+### 3.26 Debug sessions (A01, A05; PRD v1.120, §16.2)
+
+`kanea exec` runs a binary the task's image carries. A debug session runs one
+it does not: a short-lived container from an image the caller names, started
+beside a running task and joined to its network, PID and IPC namespaces.
+
+**Who can.** The same callers as exec and no others. It is the same route
+(`GET /v1/exec` with `debug=true`), so the admin-only policy, the CSRF check on
+the upgrade and the audit entry are the ones exec already has, and the entry
+records the image. An `image` parameter without `debug=true` is refused rather
+than ignored: the alternative is a request for a container quietly becoming a
+command in the task. There is no MCP tool.
+
+**What it can reach.** What the workload can, and the derivation is mechanical
+rather than a policy someone has to keep right: the uid, the gid and the
+capability set are read from the task's own OCI spec, and every hardening
+default applies unchanged (no-new-privileges, the default seccomp profile,
+masked paths, no devices, no sockets). The task's files, volumes and secret
+files are reached at `/proc/1/root`, which the kernel opens only to a process
+whose ids match the target's and whose capabilities cover it, so that equality
+is both the rule and the mechanism. Nothing but the task's `resolv.conf` is
+mounted into it. An admin could already read all of this with `kanea exec` on
+an image that has a shell; the session adds the tooling, not the access.
+
+**What it cannot do to the node.** Its cgroup sits under the workload parent,
+capped at 256 MiB and 64 processes, so the collective ceiling of §5.2.11 holds
+and a runaway tool is killed in its own cgroup, not the workload's. It has no
+granted device, socket or host path, whatever the task it joined was granted.
+
+**Whose it is.** The session's. It ends with the command, the connection or the
+task, and the driver removes the container on the way out. The reconciler never
+plans one; it removes any it finds that this daemon holds no session on, which
+after a restart is all of them.
+
+**Residual:** the image is whatever an admin names, pulled with no credential
+and, unless it is written with a digest, by tag. That is the same trust an
+admin already exercises when deploying a service, with one difference worth
+knowing: this container runs inside the workload's network identity, so policy
+and the edge see its traffic as the workload's, and inside its PID namespace
+with its uid, so it can signal the workload's processes. A node default pinned
+by digest (`debug { image = "busybox@sha256:…" }`) is the careful setting.
+
 ---
 
 ## 7. Known residual risks

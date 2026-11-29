@@ -146,7 +146,7 @@ The repository holds the project's own documents:
 
 | File | Content |
 |---|---|
-| [`PRD.md`](./PRD.md) | Product requirements, the north star (v1.118) |
+| [`PRD.md`](./PRD.md) | Product requirements, the north star (v1.122) |
 | [`docs/DECISIONS.md`](./docs/DECISIONS.md) | The decision record: status, refusals, spike log |
 | [`docs/THREAT_MODEL.md`](./docs/THREAT_MODEL.md) | Boundaries, adversaries, OWASP Top 10 as built |
 | [`docs/DR_RUNBOOK.md`](./docs/DR_RUNBOOK.md) | Disaster recovery: read it before you need it |
