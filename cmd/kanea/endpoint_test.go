@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,10 @@ func resolveWith(t *testing.T, env map[string]string, args ...string) (ep *endpo
 		t.Setenv(name, env[name])
 	}
 	fs := flag.NewFlagSet("test", flag.ContinueOnError)
-	fs.SetOutput(os.NewFile(0, os.DevNull))
+	// io.Discard, never a file on descriptor 0: an *os.File closes its
+	// descriptor when it is collected, and by then 0 may be another test's
+	// file.
+	fs.SetOutput(io.Discard)
 	ep = endpointFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		t.Fatalf("parse: %v", err)
