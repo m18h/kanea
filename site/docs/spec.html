@@ -175,6 +175,18 @@
       A Slack incoming-webhook URL is a credential, so it is always a reference. Egress is
       checked at dial time against every resolved address, and redirects are refused.
     </p>
+    <p>
+      Every notification names the node it came from and is written to be read on its
+      own: a failure says what happens next (the restart number and limit, the retry, how
+      many allocs are still healthy) and a recovery says how long the outage was. The
+      three <code>deploy.*</code> events describe the rollout, not the request:
+      <code>deploy.started</code> when a service's spec changes, by whatever path;
+      <code>deploy.succeeded</code> once the declared count is running it, and healthy
+      where a check is declared; <code>deploy.failed</code> when an alloc of the new spec
+      runs out of restarts, or when the rollout has not converged after ten minutes. A
+      rollout that converges after a reported failure still reports its success. A scale
+      is not a deploy and sends <code>scale.up</code> or <code>scale.down</code>.
+    </p>
 
     <h2 id="spec-storage">storage</h2>
     <p>
