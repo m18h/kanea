@@ -89,6 +89,9 @@ type Config struct {
 	// RetryBase is the first backoff step. Zero means DefaultRetryBase.
 	RetryBase time.Duration
 	Now       func() time.Time
+	// Node names this host on every event (PRD v1.124). Empty leaves events
+	// unlabelled, which is what a test wants and never what a daemon does.
+	Node string
 	// sleep is injectable so a retry test does not actually wait.
 	sleep func(context.Context, time.Duration)
 }
@@ -108,6 +111,7 @@ type Dispatcher struct {
 	log    *slog.Logger
 	queue  chan Event
 	now    func() time.Time
+	node   string
 	sleep  func(context.Context, time.Duration)
 
 	maxBatch    int
@@ -173,6 +177,7 @@ func New(cfg Config) (*Dispatcher, error) {
 		queue:    make(chan Event, cfg.QueueDepth),
 		reload:   make(chan []Route, 1),
 		now:      cfg.Now,
+		node:     cleanNode(cfg.Node),
 		sleep:    cfg.sleep,
 		maxBatch: cfg.MaxBatch, maxAttempts: cfg.MaxAttempts, retryBase: cfg.RetryBase,
 	}
@@ -297,6 +302,10 @@ func (d *Dispatcher) applyRoutes(ctx context.Context, routes []Route) {
 
 // route files one event against every matching channel.
 func (d *Dispatcher) route(ctx context.Context, e Event) {
+	// Stamped here, in the one place every event passes, so the feed, the
+	// function triggers and every channel see the same node and no emitter
+	// has to know its host name.
+	e.Node = d.node
 	// The feed sees everything, before and regardless of any channel. It is
 	// the record; the channels are the notification.
 	if d.sink != nil {
@@ -580,6 +589,7 @@ func (d *Dispatcher) TestNodeChannels(channel string) []TestResult {
 func (d *Dispatcher) testRoute(ctx context.Context, r *routeState) TestResult {
 	event := NewEvent(EventTest, r.Project, "",
 		"test message from Kanea; this channel is configured correctly", d.now())
+	event.Node = d.node
 	result := TestResult{Channel: r.Channel.Name(), Project: r.Project, OK: true}
 	if err := d.deliver(ctx, r.Channel, []Event{event}); err != nil {
 		result.OK, result.Error = false, err.Error()

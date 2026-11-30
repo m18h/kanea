@@ -126,8 +126,7 @@ func (q *Queue) Run(ctx context.Context) {
 				q.cancel(context.WithoutCancel(ctx), item, "kanead stopped before this build started")
 				continue
 			}
-			q.notify(item.run, "build.started",
-				"build "+ShortID(item.run.ID)+" started")
+			q.notify(item.run, "build.started", item.run.StartedMessage())
 
 			// One at a time, deliberately. The error is already recorded on the
 			// run by Execute; what comes back here is a failure to write the
@@ -161,17 +160,9 @@ func (q *Queue) notifyResult(queued Run, done Run) {
 	}
 	switch run.State {
 	case RunSucceeded:
-		message := "build " + ShortID(run.ID) + " succeeded"
-		if run.Image != "" {
-			message += " → " + run.Image
-		}
-		q.notify(run, "build.succeeded", message)
+		q.notify(run, "build.succeeded", run.SucceededMessage())
 	case RunFailed:
-		message := "build " + ShortID(run.ID) + " failed"
-		if run.Error != "" {
-			message += ": " + run.Error
-		}
-		q.notify(run, "build.failed", message)
+		q.notify(run, "build.failed", run.FailedMessage())
 	default:
 		// Cancelled, or a state nothing is waiting on. Not a notification:
 		// somebody asked for it, so they already know.

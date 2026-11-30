@@ -165,6 +165,8 @@ func buildNotifier(
 	}
 	dispatcher, err := notify.New(notify.Config{
 		Routes: routes, Sink: tee, Logger: logger,
+		// The host name, the same label an archive carries (PRD v1.124).
+		Node: nodeName(),
 	})
 	if err != nil {
 		return nil, nil, nil, err

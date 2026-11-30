@@ -68,6 +68,9 @@ type Config struct {
 	// Wake is signalled after a pin so the reconciler converges promptly
 	// instead of waiting out its own interval. Optional.
 	Wake chan<- struct{}
+	// Note tells the reconciler that a pin it is about to roll came from here,
+	// for its deploy.started (PRD v1.125). Optional.
+	Note func(project, service, note string)
 }
 
 // DefaultTick bounds how late a due poll can be.
@@ -83,6 +86,7 @@ type Watcher struct {
 	tick     time.Duration
 	now      func() time.Time
 	wake     chan<- struct{}
+	note     func(project, service, note string)
 }
 
 // New builds a watcher.
@@ -102,6 +106,7 @@ func New(cfg Config) (*Watcher, error) {
 		tick:     cfg.Tick,
 		now:      cfg.Now,
 		wake:     cfg.Wake,
+		note:     cfg.Note,
 	}
 	if w.log == nil {
 		w.log = slog.New(slog.DiscardHandler)
@@ -199,8 +204,15 @@ func (w *Watcher) settle(ctx context.Context, d reconciler.Desired, index uint64
 			return err
 		}
 		w.log.Info("auto-update converged", "service", key(d), "image", d.PinnedImage)
-		w.publish(notify.EventImageUpdated, d,
-			fmt.Sprintf("updated to %s", d.PinnedImage))
+		// RollbackImage is the digest this update replaced. It is empty for a
+		// first pin, where the service ran the bare tag and the digest behind
+		// it was never recorded, so the message then names only the new image
+		// rather than guess at the old one.
+		message := fmt.Sprintf("updated to %s", d.PinnedImage)
+		if d.RollbackImage != "" {
+			message = fmt.Sprintf("updated from %s to %s", d.RollbackImage, d.PinnedImage)
+		}
+		w.publish(notify.EventImageUpdated, d, message)
 		return nil
 
 	case w.now().Sub(d.ImageUpdatedAt) < d.Update.RevertDeadline():
@@ -221,6 +233,7 @@ func (w *Watcher) settle(ctx context.Context, d reconciler.Desired, index uint64
 	if err := w.write(ctx, reverted, index); err != nil {
 		return err
 	}
+	w.noteDeploy(d, "auto-update reverted")
 	w.log.Warn("auto-update did not converge; reverting",
 		"service", key(d), "failed", failed, "reverted_to", reverted.RunImage())
 	w.publish(notify.EventImageUpdateFailed, d,
@@ -259,11 +272,19 @@ func (w *Watcher) pollIfDue(ctx context.Context, d reconciler.Desired, index uin
 	if err := w.write(ctx, updated, index); err != nil {
 		return err
 	}
+	w.noteDeploy(d, "auto-update")
 
 	w.log.Info("auto-update pinned a new digest",
 		"service", key(d), "image", pinned, "previous", d.RunImage())
 	w.wakeReconciler()
 	return nil
+}
+
+// noteDeploy says where a pin came from, after the write that made it.
+func (w *Watcher) noteDeploy(d reconciler.Desired, text string) {
+	if w.note != nil {
+		w.note(d.Project, d.Service, text)
+	}
 }
 
 // converged reports whether every alloc is running the pinned image and is as

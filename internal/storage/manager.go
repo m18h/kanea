@@ -64,6 +64,10 @@ type mountState struct {
 	// the *first* successful mount silent: starting false means there is no
 	// failure to recover from.
 	announcedFailure bool
+	// failureAnnouncedAt is when that volume.mount_failed was sent, so the
+	// recovery can say how long the mount was gone. It is zero whenever no
+	// failure is outstanding, and is guarded by mu like announcedFailure.
+	failureAnnouncedAt time.Time
 	// lastProbeErr is why the most recent health probe failed.
 	lastProbeErr error
 	// lastMountErr is why the most recent mount attempt failed. It is kept
@@ -230,13 +234,15 @@ func (m *Manager) announceFailure(state *mountState, req Request, cause error) {
 	if state.announcedFailure {
 		return
 	}
+	now := m.now()
 	state.announcedFailure = true
+	state.failureAnnouncedAt = now
 	if m.emit == nil {
 		return
 	}
-	m.emit(notify.NewEvent(notify.EventVolumeMountFailed, "", "",
+	m.emit(notify.NewEvent(notify.EventVolumeMountFailed, req.Project, req.Service,
 		fmt.Sprintf("volume mount %s is not available: %v", req.Resource.Name, cause),
-		m.now()).WithDetail(req.Target))
+		now).WithDetail(req.Target))
 }
 
 // announceRecovery emits volume.mount_recovered, but only for a mount that had
@@ -247,13 +253,37 @@ func (m *Manager) announceRecovery(state *mountState, req Request) {
 	if !state.announcedFailure {
 		return
 	}
+	now := m.now()
+	since := state.failureAnnouncedAt
 	state.announcedFailure = false
+	state.failureAnnouncedAt = time.Time{}
 	if m.emit == nil {
 		return
 	}
-	m.emit(notify.NewEvent(notify.EventVolumeMountRecovered, "", "",
-		fmt.Sprintf("volume mount %s is available again", req.Resource.Name),
-		m.now()).WithDetail(req.Target))
+	message := fmt.Sprintf("volume mount %s is available again", req.Resource.Name)
+	if gone := outageLength(since, now); gone != "" {
+		message += " after " + gone
+	}
+	m.emit(notify.NewEvent(notify.EventVolumeMountRecovered, req.Project, req.Service,
+		message, now).WithDetail(req.Target))
+}
+
+// outageLength renders how long a mount was gone, or "" when that is not
+// known. An unknown start is omitted rather than guessed, and so is a span
+// that would round to zero (or run backwards after a clock step): "after 0s"
+// tells a paged reader nothing true.
+func outageLength(since, now time.Time) string {
+	if since.IsZero() {
+		return ""
+	}
+	d := now.Sub(since)
+	if d < time.Millisecond {
+		return ""
+	}
+	if d >= time.Second {
+		return d.Round(time.Second).String()
+	}
+	return d.Round(time.Millisecond).String()
 }
 
 // Release unmounts and forgets a mount. Missing is success.

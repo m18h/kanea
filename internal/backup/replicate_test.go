@@ -634,6 +634,93 @@ func TestReplicationEventsFireOnTransitionsOnly(t *testing.T) {
 	fresh.report(nil, "shipping")
 }
 
+func TestReplicationEventsStandOnTheirOwn(t *testing.T) {
+	// A text channel shows the message and nothing else (v1.124), so the cause,
+	// the last good upload and the length of the outage have to be in it.
+	ctx := context.Background()
+	start := time.Date(2026, 8, 8, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name string
+		// upload says whether a snapshot and then a later segment reach the
+		// sink before the failure.
+		upload     bool
+		outage     time.Duration
+		lastUpload string
+		recovered  string
+	}{
+		{
+			name:       "nothing uploaded yet",
+			outage:     90 * time.Second,
+			lastUpload: "nothing has been uploaded since kanead started",
+			recovered:  " after 1m30s",
+		},
+		{
+			name:       "the later of snapshot and segment",
+			upload:     true,
+			outage:     2*time.Hour + 400*time.Millisecond,
+			lastUpload: "last successful upload 2026-08-08T12:01:00Z",
+			recovered:  " after 2h0m0s",
+		},
+		{
+			name:       "an outage shorter than a second",
+			outage:     250 * time.Millisecond,
+			lastUpload: "nothing has been uploaded since kanead started",
+			recovered:  " after 250ms",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sink, err := NewFileSink(t.TempDir(), nil)
+			if err != nil {
+				t.Fatalf("new sink: %v", err)
+			}
+			src := openStore(t)
+			archiver := newStoreArchiver(t, src, sink, testKeys(t, 32))
+			clock := start
+			var events []notify.Event
+			rep, err := NewReplicator(ReplicatorConfig{
+				Archiver: archiver, Store: src,
+				Emit: func(e notify.Event) { events = append(events, e) },
+				Now:  func() time.Time { return clock },
+			})
+			if err != nil {
+				t.Fatalf("new replicator: %v", err)
+			}
+
+			if tt.upload {
+				put(t, src, store.KindService, "shop/web", "one")
+				if err := rep.Snapshot(ctx, "test"); err != nil {
+					t.Fatalf("snapshot: %v", err)
+				}
+				clock = start.Add(time.Minute)
+				put(t, src, store.KindService, "shop/web", "two")
+				if err := rep.ShipOnce(ctx); err != nil {
+					t.Fatalf("ship: %v", err)
+				}
+			}
+
+			clock = start.Add(5 * time.Minute)
+			rep.report(errors.New("the bucket is unreachable"), "shipping change segments")
+			clock = clock.Add(tt.outage)
+			rep.report(nil, "shipping change segments")
+			if len(events) != 2 {
+				t.Fatalf("got %d events, want a failure and a recovery", len(events))
+			}
+
+			wantFailed := "state replication to " + archiver.Sink() +
+				" is failing while shipping change segments: the bucket is unreachable; " + tt.lastUpload
+			if events[0].Message != wantFailed {
+				t.Errorf("failure message = %q, want %q", events[0].Message, wantFailed)
+			}
+			wantRecovered := "state replication to " + archiver.Sink() + " is working again" + tt.recovered
+			if events[1].Message != wantRecovered {
+				t.Errorf("recovery message = %q, want %q", events[1].Message, wantRecovered)
+			}
+		})
+	}
+}
+
 func TestResumeDerivesTimestampsFromTheSink(t *testing.T) {
 	// The last-success timestamps follow the cursor's rule: the sink already
 	// knows when it last received something, and anything Kanea stored would

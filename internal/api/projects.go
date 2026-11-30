@@ -265,7 +265,8 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 	// for the config record, which no event vocabulary names.
 	for _, key := range keys {
 		service := strings.TrimPrefix(key, name+"/")
-		s.emit(notify.EventServiceRemoved, name, service, "project deleted by request")
+		s.emit(notify.EventServiceRemoved, name, service,
+			withActor("project deleted", actor(r)))
 	}
 	s.log.Info("deleted project", "project", name,
 		"services", len(keys), "config_removed", hasConfig, "index", index)
@@ -309,9 +310,10 @@ func (s *Server) handleRestart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// No deploy.started from here since v1.125: the reconciler sends it when
+	// it sees the new generation, and this note is how it knows who asked.
+	s.note(project, service, "requested", actor(r))
 	s.wake()
-	s.emit(notify.EventDeployStarted, project, service,
-		fmt.Sprintf("restart requested (generation %d)", current.Generation))
 	s.log.Info("restart requested", "service", key, "generation", current.Generation)
 	writeJSON(w, http.StatusOK, ApplyResponse{Applied: []string{key}, Index: index})
 }

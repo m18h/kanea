@@ -206,22 +206,58 @@ func converge(t *testing.T, h *harness) {
 	h.sweep()
 }
 
+// The image.updated message is read by someone paged with no dashboard open, so
+// it has to name what was replaced whenever that is known. A first pin replaces
+// a bare tag whose digest was never recorded, and says only where it landed.
 func TestAConvergedUpdateClearsTheRollbackTarget(t *testing.T) {
-	h := newHarness(t, autoService())
-	h.sweep() // pins
-	h.seedAllocs(h.desired(), true)
-
-	h.sweep() // settles
-
-	d := h.desired()
-	if d.RollbackImage != "" {
-		t.Errorf("RollbackImage = %q, want it cleared once the update converged", d.RollbackImage)
+	const (
+		oldPin = "docker.io/library/nginx@" + oldDigest
+		newPin = "docker.io/library/nginx@" + newDigest
+	)
+	cases := []struct {
+		name        string
+		pinned      string
+		wantMessage string
+	}{
+		{
+			name:        "a pin that replaces an earlier pin names both",
+			pinned:      oldPin,
+			wantMessage: "updated from " + oldPin + " to " + newPin,
+		},
+		{
+			name:        "a first pin names only the new image",
+			pinned:      "",
+			wantMessage: "updated to " + newPin,
+		},
 	}
-	if !d.ImageUpdatedAt.IsZero() {
-		t.Error("ImageUpdatedAt is still set, so the deadline is still running")
-	}
-	if names := h.eventNames(); !contains(names, notify.EventImageUpdated) {
-		t.Errorf("events = %v, want %s", names, notify.EventImageUpdated)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			first := autoService()
+			first.PinnedImage = tc.pinned
+			h := newHarness(t, first)
+			h.sweep() // pins
+			h.seedAllocs(h.desired(), true)
+
+			h.sweep() // settles
+
+			d := h.desired()
+			if d.RollbackImage != "" {
+				t.Errorf("RollbackImage = %q, want it cleared once the update converged", d.RollbackImage)
+			}
+			if !d.ImageUpdatedAt.IsZero() {
+				t.Error("ImageUpdatedAt is still set, so the deadline is still running")
+			}
+			var messages []string
+			for _, e := range h.events {
+				if e.Name == notify.EventImageUpdated {
+					messages = append(messages, e.Message)
+				}
+			}
+			if len(messages) != 1 || messages[0] != tc.wantMessage {
+				t.Errorf("%s messages = %q, want exactly %q",
+					notify.EventImageUpdated, messages, tc.wantMessage)
+			}
+		})
 	}
 }
 

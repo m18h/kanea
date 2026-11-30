@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/m18h/kanea/internal/notify"
 	"github.com/m18h/kanea/internal/reconciler"
 	"github.com/m18h/kanea/internal/scaling"
 	"github.com/m18h/kanea/internal/store"
@@ -37,9 +38,20 @@ func TestSetCountWritesTheCooldownRecordAtomically(t *testing.T) {
 		t.Fatalf("index: %v", err)
 	}
 
-	fleet := storeFleet{store: st, notify: make(chan struct{}, 1), log: slog.New(slog.DiscardHandler)}
-	if err := fleet.SetCount(ctx, "shop/web", 3); err != nil {
+	var events []notify.Event
+	fleet := storeFleet{
+		store: st, notify: make(chan struct{}, 1), log: slog.New(slog.DiscardHandler),
+		emit: func(e notify.Event) { events = append(events, e) },
+	}
+	if err := fleet.SetCount(ctx, "shop/web", 3, "cpu 140.0 against a target of 70.0"); err != nil {
 		t.Fatalf("SetCount: %v", err)
+	}
+	// The message is all a text channel renders, so the cause has to be in it.
+	if len(events) != 1 {
+		t.Fatalf("emitted %d events, want 1", len(events))
+	}
+	if want := "scaled 2 → 3: cpu 140.0 against a target of 70.0"; events[0].Message != want {
+		t.Errorf("message = %q, want %q", events[0].Message, want)
 	}
 
 	after, err := st.Index(ctx)
@@ -63,6 +75,31 @@ func TestSetCountWritesTheCooldownRecordAtomically(t *testing.T) {
 	}
 	if cool.At.IsZero() {
 		t.Error("the cooldown record carries no time")
+	}
+}
+
+func TestSetCountWithoutACauseSaysOnlyTheCounts(t *testing.T) {
+	ctx := context.Background()
+	st := openScalingStore(t)
+
+	desired := reconciler.Desired{Project: "shop", Service: "web", Image: "img:1", Count: 4}
+	if _, err := store.PutValue(ctx, st, store.KindService, "shop/web", desired); err != nil {
+		t.Fatalf("seed service: %v", err)
+	}
+
+	var events []notify.Event
+	fleet := storeFleet{
+		store: st, notify: make(chan struct{}, 1), log: slog.New(slog.DiscardHandler),
+		emit: func(e notify.Event) { events = append(events, e) },
+	}
+	if err := fleet.SetCount(ctx, "shop/web", 2, ""); err != nil {
+		t.Fatalf("SetCount: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("emitted %d events, want 1", len(events))
+	}
+	if want := "scaled 4 → 2"; events[0].Message != want {
+		t.Errorf("message = %q, want %q", events[0].Message, want)
 	}
 }
 

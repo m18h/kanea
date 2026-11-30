@@ -551,6 +551,7 @@ func runAgent(args []string) error {
 		Logger:   logger,
 		Emit:     notifier.Publish,
 		Wake:     reconcileNotify,
+		Note:     rec.NoteDeploy,
 	})
 	if err != nil {
 		return err
@@ -601,6 +602,7 @@ func runAgent(args []string) error {
 		secrets:    secretStore,
 		notify:     notify,
 		emit:       notifier.Publish,
+		note:       rec.NoteDeploy,
 	}, logger)
 	if err != nil {
 		return err
@@ -703,7 +705,8 @@ func runAgent(args []string) error {
 		WSOrigins: s.wsOrigins, ServeDashboard: s.serveDashboard,
 		Secrets: secretStore, SecretSync: secretSyncStatus(secretSyncer, secretProviders),
 		Pipelines: pipelines, Auth: users, Accounts: users, Audit: trail,
-		Events: feed, NotifyStats: notifier.Stats, Publish: notifier.Publish,
+		Events: feed, NotifyStats: notifier.Stats,
+		Publish: notifier.Publish, NoteDeploy: rec.NoteDeploy,
 		Notifier: notifier, MCP: mcpServer.HTTPHandler(s.wsOrigins),
 		Backups: backups, Settings: settingsSvc, LDAPServer: ldapServerName(directory),
 		// The dashboard's upgrade (PRD v1.107) is the CLI's fetch half run by

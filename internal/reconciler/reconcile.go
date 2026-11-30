@@ -261,6 +261,7 @@ type Reconciler struct {
 	log     *slog.Logger
 	breaker *Breaker
 	emit    func(notify.Event)
+	deploys *deployTracker
 	now     func() time.Time
 
 	vips        *vipAllocator
@@ -333,6 +334,7 @@ func New(cfg Config) (*Reconciler, error) {
 		log:           cfg.Logger,
 		breaker:       cfg.Breaker,
 		emit:          cfg.Emit,
+		deploys:       newDeployTracker(cfg.Prober != nil),
 		now:           cfg.Now,
 		interval:      cfg.Interval,
 		stopGrace:     cfg.StopGrace,
@@ -388,6 +390,9 @@ func (r *Reconciler) Run(ctx context.Context, trigger <-chan struct{}) error {
 // Reconcile runs one pass: observe reality, record what changed, plan, apply.
 func (r *Reconciler) Reconcile(ctx context.Context) (Result, error) {
 	var result Result
+	// Before the Store is read, so every note this pass is shown describes a
+	// change it will see (deployTracker.pending).
+	deployNotes := r.deploys.pending()
 
 	desired, err := r.loadDesired(ctx)
 	if err != nil {
@@ -466,6 +471,15 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Result, error) {
 		// never reaches a restart budget, which is precisely the case §4.3's
 		// breaker exists for.
 		r.recordFailures(world, changed)
+	}
+
+	// The deploy events (PRD v1.125), from the records as this pass found
+	// them and before it plans: deploy.started precedes the first action of
+	// the rollout it names, and the outcome is read off a later pass.
+	for _, event := range r.deploys.observe(desired, records, deployNotes, world.Now) {
+		if r.emit != nil {
+			r.emit(event)
+		}
 	}
 
 	actions := Plan(world)
@@ -867,11 +881,46 @@ func (r *Reconciler) recordFailures(w World, changed map[string]AllocRecord) {
 		// `service.crashed` by name, which is the failure the vocabulary is
 		// centralized to prevent (internal/notify/event.go). The cause goes in
 		// the message instead, where nothing has to opt in to see it.
-		r.emit(notify.NewEvent(notify.EventServiceCrashed,
-			record.Project, record.Service,
-			crashMessage(record), r.now()).
-			WithDetail(fmt.Sprintf("restart %d", record.Restarts)))
+		policy, declared := restartPolicy(w.Desired, record)
+		r.emit(crashEvent(record, policy, declared, w.Now))
 	}
+}
+
+// restartPolicy finds the restart policy of the service an alloc belongs to.
+// False when the service is no longer declared: its budget is then unknown,
+// and the default must not be reported as if it were the service's own.
+func restartPolicy(desired []Desired, record AllocRecord) (RestartPolicy, bool) {
+	for _, d := range desired {
+		if d.Project == record.Project && d.Service == record.Service {
+			return d.Restart, true
+		}
+	}
+	return RestartPolicy{}, false
+}
+
+// crashEvent builds service.crashed. It is pure so the wording can be tested
+// without a runtime.
+//
+// A crash alone does not say whether anyone needs to act (PRD v1.124): the
+// first crash of a service that restarts itself and the last crash of one
+// Kanea has stopped restarting read the same without the budget. So the
+// message says which restart comes next, of how many, and when; or that there
+// will be none. The restart count stays in the detail for a receiver that
+// wants the number as a field.
+func crashEvent(record AllocRecord, policy RestartPolicy, declared bool, now time.Time) notify.Event {
+	message := crashMessage(record)
+	switch {
+	case record.State == AllocFailed:
+		message += fmt.Sprintf("; gave up after %s, it stays down until the service is restarted or redeployed",
+			restartCount(record.Restarts))
+	case record.State == AllocBackoff && declared:
+		message += fmt.Sprintf("; restart %d of %d", record.Restarts+1, policy.attempts())
+		if wait := record.NextRestartAt.Sub(now); wait > 0 {
+			message += " in " + outage(wait)
+		}
+	}
+	return notify.NewEvent(notify.EventServiceCrashed, record.Project, record.Service, message, now).
+		WithDetail(fmt.Sprintf("restart %d", record.Restarts))
 }
 
 // recordStartFailure writes the cause of a failed create onto the alloc's
@@ -1358,6 +1407,9 @@ func (r *Reconciler) ensureVolumes(ctx context.Context, d Desired, index int) er
 		req := storage.Request{
 			Resource: v.Resource, Target: path, ReadOnly: v.ReadOnly,
 			UID: v.UID, GID: v.GID, Mode: v.Mode,
+			// Who the mount is for, so its failure is an event about this
+			// service and a project's own channels receive it (PRD v1.124).
+			Project: d.Project, Service: d.Service,
 		}
 		if err := r.mounts.Ensure(ctx, req); err != nil {
 			return fmt.Errorf("volume %s: %w", v.Name, err)
@@ -1770,6 +1822,8 @@ func (r *Reconciler) probeHealth(ctx context.Context, w World, attachments map[s
 		record AllocRecord
 		target ProbeTarget
 		check  HealthCheck
+		// count is the service's declared allocs, for "N of M healthy".
+		count int
 	}
 	var jobs []job
 
@@ -1797,6 +1851,7 @@ func (r *Reconciler) probeHealth(ctx context.Context, w World, attachments map[s
 				record: record,
 				target: ProbeTarget{Project: d.Project, AllocID: id, IPv4: attachments[id].IPv4},
 				check:  *d.Check,
+				count:  d.Count,
 			})
 		}
 	}
@@ -1804,9 +1859,14 @@ func (r *Reconciler) probeHealth(ctx context.Context, w World, attachments map[s
 		return nil
 	}
 
+	type flip struct {
+		before, after AllocRecord
+		count         int
+	}
 	var (
 		mu      sync.Mutex
 		changed = make(map[string]AllocRecord, len(jobs))
+		flips   []flip
 		wg      sync.WaitGroup
 	)
 	for _, j := range jobs {
@@ -1823,26 +1883,123 @@ func (r *Reconciler) probeHealth(ctx context.Context, w World, attachments map[s
 				// is unhealthy for an hour is one event, not one every five
 				// seconds: the check interval must not become a message rate.
 				if record.Healthy != j.record.Healthy {
-					r.emitHealth(record)
+					flips = append(flips, flip{before: j.record, after: record, count: j.count})
 				}
 			}
 		}()
 	}
 	wg.Wait()
+
+	// Announced once every probe of the pass is in, because the event says
+	// how many of the service's allocs are still healthy (PRD v1.124) and a
+	// count taken mid-pass would miss the sibling that failed a moment later.
+	// In alloc order, so two allocs flipping in one pass read the same way
+	// every time.
+	sort.Slice(flips, func(i, k int) bool { return flips[i].after.ID < flips[k].after.ID })
+	for _, f := range flips {
+		r.emitHealth(f.before, f.after, healthOf(w.Records, changed, f.after, f.count))
+	}
 	return changed
 }
 
-// emitHealth publishes a health transition (§11).
-func (r *Reconciler) emitHealth(record AllocRecord) {
+// fleetHealth is how many of a service's declared allocs are healthy. A zero
+// total means it was not counted, which is not the same as none.
+type fleetHealth struct {
+	healthy, total int
+}
+
+// healthOf counts a service's healthy allocs after a pass's probes: changed
+// holds what the probes just decided and wins over the stored record.
+func healthOf(records, changed map[string]AllocRecord, of AllocRecord, count int) fleetHealth {
+	out := fleetHealth{total: count}
+	for i := range count {
+		id := AllocID(of.Project, of.Service, i)
+		rec, ok := changed[id]
+		if !ok {
+			rec = records[id]
+		}
+		if rec.State == AllocRunning && rec.Healthy {
+			out.healthy++
+		}
+	}
+	return out
+}
+
+// emitHealth publishes a health transition (§11): before is the record the
+// probe found, after is what the probe made of it.
+func (r *Reconciler) emitHealth(before, after AllocRecord, fleet fleetHealth) {
 	if r.emit == nil {
 		return
 	}
-	name, message := notify.EventServiceHealthy, "health check passing"
-	if !record.Healthy {
-		name, message = notify.EventServiceUnhealthy, record.HealthMessage
+	r.emit(healthEvent(before, after, fleet, r.now()))
+}
+
+// healthEvent builds the event for a health transition. It is pure so the
+// wording can be tested without a prober.
+//
+// A recovery says what it recovered from (PRD v1.123): the passing probe
+// clears the failure count, the message and the start of the run, so the
+// record as the probe found it is the only place they still exist. Without
+// them the message that closes an incident says neither how long it was nor
+// what it had been.
+//
+// A failure says how far the service has fallen (PRD v1.124): one alloc of
+// three failing its check is a degraded service, the last one failing is an
+// outage, and the failure text alone does not tell them apart.
+func healthEvent(before, after AllocRecord, fleet fleetHealth, now time.Time) notify.Event {
+	if !after.Healthy {
+		message := fmt.Sprintf("alloc %d: %s", after.Index, after.HealthMessage)
+		if after.HealthFailures > 0 {
+			checks := "checks"
+			if after.HealthFailures == 1 {
+				checks = "check"
+			}
+			message += fmt.Sprintf(" (%d failed %s)", after.HealthFailures, checks)
+		}
+		if fleet.total > 0 {
+			message += fmt.Sprintf("; %d of %d allocs healthy", fleet.healthy, fleet.total)
+		}
+		event := notify.NewEvent(notify.EventServiceUnhealthy, after.Project, after.Service, message, now)
+		if after.HealthMessage != "" {
+			event = event.WithDetail(after.HealthMessage)
+		}
+		return event
 	}
-	r.emit(notify.NewEvent(name, record.Project, record.Service,
-		fmt.Sprintf("alloc %d: %s", record.Index, message), r.now()))
+
+	message := "health check passing"
+	if before.HealthFailures > 0 {
+		checks := "checks"
+		if before.HealthFailures == 1 {
+			checks = "check"
+		}
+		if before.FailingSince.IsZero() {
+			// A run that began before the field existed. The count times the
+			// interval is not its length: probes run on reconcile passes.
+			message += fmt.Sprintf(" after %d failed %s", before.HealthFailures, checks)
+		} else {
+			message += fmt.Sprintf(" after failing for %s (%d %s)",
+				outage(after.LastProbeAt.Sub(before.FailingSince)), before.HealthFailures, checks)
+		}
+		if before.HealthMessage != "" {
+			message += "; last failure: " + before.HealthMessage
+		}
+	}
+	event := notify.NewEvent(notify.EventServiceHealthy, after.Project, after.Service,
+		fmt.Sprintf("alloc %d: %s", after.Index, message), now)
+	if before.HealthFailures > 0 && before.HealthMessage != "" {
+		event = event.WithDetail(before.HealthMessage)
+	}
+	return event
+}
+
+// outage renders how long a check was failing: to the second, which is finer
+// than any probe interval, and to the millisecond below one so that a very
+// short run does not read as "0s".
+func outage(d time.Duration) string {
+	if d < time.Second {
+		return d.Round(time.Millisecond).String()
+	}
+	return d.Round(time.Second).String()
 }
 
 // applyProbe folds one probe result into a record, reporting whether anything
@@ -1856,10 +2013,16 @@ func applyProbe(record AllocRecord, check HealthCheck, probeErr error, now time.
 		// intermittently below the threshold is never marked unhealthy.
 		record.HealthFailures = 0
 		record.HealthMessage = ""
+		record.FailingSince = time.Time{}
 		record.Healthy = true
 	} else {
 		record.HealthFailures++
 		record.HealthMessage = probeErr.Error()
+		// The start of the run, set once: the first failure after a pass. A
+		// run already under way keeps whatever it has, including nothing.
+		if record.HealthFailures == 1 {
+			record.FailingSince = now
+		}
 		// Healthy stays true until the threshold is crossed: that is what the
 		// `failures` field is for, and flipping on the first failure would make
 		// every transient blip a dependency outage for everything downstream.

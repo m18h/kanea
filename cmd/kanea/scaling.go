@@ -48,12 +48,14 @@ func (f storeFleet) Services(ctx context.Context) ([]scaling.Service, error) {
 	return out, nil
 }
 
-// SetCount writes a new desired count.
+// SetCount writes a new desired count. why is the cause the autoscaler
+// computed; it goes into the event so a notification answers "why did this
+// scale" on its own, with no dashboard open.
 //
 // Read-modify-write rather than a blind put: the record carries everything
 // about the service, and writing a Desired built from the autoscaler's own
 // partial view would silently drop the image, the volumes and the policy.
-func (f storeFleet) SetCount(ctx context.Context, service string, count int) error {
+func (f storeFleet) SetCount(ctx context.Context, service string, count int, why string) error {
 	current, index, err := store.GetValue[reconciler.Desired](ctx, f.store, store.KindService, service)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", service, err)
@@ -90,8 +92,13 @@ func (f storeFleet) SetCount(ctx context.Context, service string, count int) err
 			name = notify.EventScaleDown
 		}
 		project, svc, _ := strings.Cut(service, "/")
-		f.emit(notify.NewEvent(name, project, svc,
-			fmt.Sprintf("scaled %d → %d", previous, count), time.Now()))
+		// An unknown cause is left out rather than rendered as a dangling
+		// colon: the counts alone are still true.
+		message := fmt.Sprintf("scaled %d → %d", previous, count)
+		if why != "" {
+			message += ": " + why
+		}
+		f.emit(notify.NewEvent(name, project, svc, message, time.Now()))
 	}
 
 	// The reconciler converges on its own schedule; this only stops the change

@@ -468,3 +468,81 @@ func ShortID(id string) string {
 	}
 	return id
 }
+
+// Label names a run for a reader who has nothing else open: the short id, and
+// the branch and commit when they are known.
+//
+// A notification is read on a phone with no dashboard beside it, and a bare
+// run id says nothing about which push it was. Whatever is unknown is left
+// out: a run of whatever was on disk has no commit, and saying so with a
+// placeholder would read as a fact.
+func (r Run) Label() string {
+	label := "build " + ShortID(r.ID)
+	ref := strings.TrimPrefix(r.Ref, "refs/heads/")
+	commit := shortCommit(r.Commit)
+	switch {
+	case ref != "" && commit != "":
+		return label + " of " + ref + "@" + commit
+	case commit != "":
+		return label + " of " + commit
+	case ref != "":
+		return label + " of " + ref
+	default:
+		return label
+	}
+}
+
+// StartedMessage is the text of build.started.
+//
+// Only a manual build names who asked: for a push TriggeredBy is the git ref,
+// which the label already carries.
+func (r Run) StartedMessage() string {
+	message := r.Label() + " started"
+	if r.Trigger == TriggerManual && r.TriggeredBy != "" {
+		message += ", triggered by " + r.TriggeredBy
+	}
+	return message
+}
+
+// SucceededMessage is the text of build.succeeded.
+func (r Run) SucceededMessage() string {
+	message := r.Label() + " succeeded"
+	if took := r.took(); took != "" {
+		message += " in " + took
+	}
+	if r.Image != "" {
+		message += " → " + r.Image
+	}
+	return message
+}
+
+// FailedMessage is the text of build.failed.
+func (r Run) FailedMessage() string {
+	message := r.Label() + " failed"
+	if took := r.took(); took != "" {
+		message += " after " + took
+	}
+	if r.Error != "" {
+		message += ": " + r.Error
+	}
+	return message
+}
+
+// took renders how long a finished run ran, or nothing when that is unknown.
+//
+// A run that failed before it started has no start time, and a duration
+// computed from a zero time would be a number of centuries. Nothing is also
+// what a duration that rounds to zero gets, because "in 0s" reads as a fault.
+func (r Run) took() string {
+	if r.StartedAt.IsZero() || r.FinishedAt.IsZero() || !r.FinishedAt.After(r.StartedAt) {
+		return ""
+	}
+	d := r.FinishedAt.Sub(r.StartedAt)
+	if d >= time.Second {
+		return d.Round(time.Second).String()
+	}
+	if d = d.Round(time.Millisecond); d > 0 {
+		return d.String()
+	}
+	return ""
+}

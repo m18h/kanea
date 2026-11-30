@@ -894,6 +894,15 @@ type AllocRecord struct {
 	// LastProbeAt is when the check last ran, so the declared interval is
 	// honoured rather than the reconcile interval.
 	LastProbeAt time.Time `json:"last_probe_at,omitzero"`
+	// FailingSince is when the current run of failed probes began: the first
+	// failure after a pass, or after the alloc was created (PRD v1.123). Zero
+	// while the check passes, and zero for a run that was already under way
+	// when this field arrived: that start is not known and is never guessed.
+	// It is what lets service.healthy say how long the outage was.
+	//
+	// omitzero for the reason above the init fields: a record that never
+	// failed a check must serialize as it always did.
+	FailingSince time.Time `json:"failing_since,omitzero"`
 	// HealthMessage explains the most recent failure, for `kanea ps`.
 	HealthMessage string    `json:"health_message,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`

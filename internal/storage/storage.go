@@ -116,6 +116,13 @@ type Request struct {
 	UID  *uint32
 	GID  *uint32
 	Mode *uint32
+	// Project and Service say who the mount is for. They are used only to
+	// address volume.* events, so a paged reader sees the owner and a
+	// project-scoped notification filter matches. They are never part of how
+	// the volume is mounted, and must stay out of any decision about whether
+	// a mount needs redoing.
+	Project string
+	Service string
 }
 
 // ownershipRefusedBy names the drivers that cannot carry ownership (R24).

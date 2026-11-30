@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // The event vocabulary (PRD §11).
@@ -264,10 +265,21 @@ type Event struct {
 	// event such as auth.login_failed belongs to no project.
 	Project string `json:"project,omitempty"`
 	Service string `json:"service,omitempty"`
+	// Node is the host that sent the event (PRD v1.124), so someone with two
+	// nodes and one chat can tell which is speaking. The dispatcher stamps it;
+	// an emitter never sets it, which is what keeps it the same on every
+	// event. omitempty because a feed record written before v1.124 has none.
+	Node string `json:"node,omitempty"`
 	// Message is one human-readable line. It is the thing a person reads in
 	// Telegram, so it says what happened, not what struct it came from.
+	//
+	// It must be complete on its own (PRD v1.124): no text channel renders
+	// Detail, so a fact the reader needs to act on belongs here.
 	Message string `json:"message"`
-	// Detail is optional extra context: an error string, a digest, a count.
+	// Detail repeats one fact of the message as a field of its own (an error
+	// string, a domain, a path) for a receiver that wants it without parsing
+	// the sentence: the webhook payload and the feed carry it, the text
+	// channels do not. Never the only place a fact lives.
 	Detail string    `json:"detail,omitempty"`
 	At     time.Time `json:"at"`
 }
@@ -286,7 +298,12 @@ func (e Event) Subject() string {
 }
 
 // String renders the event the way a chat message wants it.
-func (e Event) String() string {
+func (e Event) String() string { return e.line(true) }
+
+// line renders the event as one line. A digest passes withNode false, because
+// its header already names the node and forty lines repeating it would bury
+// what differs between them.
+func (e Event) line(withNode bool) string {
 	var b strings.Builder
 	b.WriteString("[")
 	b.WriteString(e.Severity.String())
@@ -296,11 +313,37 @@ func (e Event) String() string {
 		b.WriteString(" ")
 		b.WriteString(subject)
 	}
+	if withNode && e.Node != "" {
+		b.WriteString(" on ")
+		b.WriteString(e.Node)
+	}
 	if e.Message != "" {
 		b.WriteString(": ")
 		b.WriteString(e.Message)
 	}
 	return b.String()
+}
+
+// maxNodeName bounds the node label. A host name is at most 64 bytes on
+// Linux; the cap is here so the label cannot grow a message whatever it is
+// given.
+const maxNodeName = 64
+
+// cleanNode makes a host name safe to put in a subject line and an HTTP
+// header. The kernel accepts any bytes as a host name, a line break included,
+// and one of those in ntfy's Title header would fail every delivery: a
+// notification system must not be breakable by renaming the machine.
+func cleanNode(name string) string {
+	name = strings.Map(func(r rune) rune {
+		if r <= ' ' || r == 0x7f || r > unicode.MaxASCII {
+			return -1
+		}
+		return r
+	}, name)
+	if len(name) > maxNodeName {
+		name = name[:maxNodeName]
+	}
+	return name
 }
 
 // NewEvent builds an event, filling in the severity and the timestamp.

@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/m18h/kanea/internal/auth"
 	"github.com/m18h/kanea/internal/dashboard"
 	"github.com/m18h/kanea/internal/gitops"
 	"github.com/m18h/kanea/internal/jobspec"
@@ -135,6 +136,10 @@ type ServerConfig struct {
 	MCP http.Handler
 	// Publish emits notification events. Nil disables them.
 	Publish func(notify.Event)
+	// NoteDeploy tells the reconciler who changed a service, for the
+	// deploy.started it sends when the change turns out to be a rollout (PRD
+	// v1.125). Nil leaves that event without an actor.
+	NoteDeploy func(project, service, note string)
 	// Auth resolves callers. Nil leaves the unix socket as the only credential
 	// the daemon accepts, which is the §13.1 "no auth configured" case, and is
 	// why a network listener without it is refused rather than warned about.
@@ -281,6 +286,7 @@ type Server struct {
 	publishPorts  PortPolicy
 	nodeVars      map[string]string
 	publish       func(notify.Event)
+	noteDeploy    func(project, service, note string)
 
 	spec   SpecRenderer
 	pinner ImagePinner
@@ -442,7 +448,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		version: cfg.Version, logDir: cfg.LogDir, notify: cfg.Notify,
 		wsOrigins: cfg.WSOrigins, ws: newWSHub(cfg.WSMaxConns),
 		secrets: cfg.Secrets, secretSync: cfg.SecretSync, pipelines: cfg.Pipelines,
-		events: cfg.Events, notifyStats: cfg.NotifyStats, publish: cfg.Publish,
+		events: cfg.Events, notifyStats: cfg.NotifyStats,
+		publish: cfg.Publish, noteDeploy: cfg.NoteDeploy,
 		notifier: cfg.Notifier, backups: cfg.Backups, settings: cfg.Settings,
 		upgrader: cfg.Upgrader, hostInspector: cfg.HostInspector,
 		imageGC:    cfg.ImageGC,
@@ -1110,6 +1117,15 @@ func (s *Server) applyServices(r *http.Request, req ApplyRequest) (ApplyResponse
 	if err != nil {
 		return ApplyResponse{}, http.StatusInternalServerError, err
 	}
+	// Who applied it, for the deploy.started the reconciler sends if this
+	// turns out to be a rollout (PRD v1.125). Recorded before the wake so the
+	// pass that sees the new spec finds the note; an apply that changed
+	// nothing leaves one the reconciler discards.
+	who := actor(r)
+	for _, key := range applied {
+		project, service, _ := strings.Cut(key, "/")
+		s.note(project, service, "applied", who)
+	}
 	s.wake()
 	// The audit line names what was destroyed, not only what was written. A
 	// destructive action whose record does not say what it removed is the one
@@ -1119,17 +1135,17 @@ func (s *Server) applyServices(r *http.Request, req ApplyRequest) (ApplyResponse
 		target += " -" + strings.Join(removed, ",-")
 	}
 	auditTarget(r, target)
-	// One event per service, not one per apply. A three-service deploy is
-	// three things an operator filters and routes independently, and the
-	// dispatcher coalesces them back into one message anyway.
-	for _, key := range applied {
-		project, service, _ := strings.Cut(key, "/")
-		s.emit(notify.EventDeploySucceeded, project, service, "applied desired state")
-	}
+	// No deploy event from here (PRD v1.125): an accepted spec is not a
+	// finished rollout, and this route used to announce one as the other. The
+	// reconciler sends deploy.started/succeeded/failed, from every path.
+	//
+	// One event per removed service, not one per apply: each is a thing an
+	// operator filters and routes independently, and the dispatcher coalesces
+	// them back into one message anyway.
 	for _, key := range removed {
 		project, service, _ := strings.Cut(key, "/")
 		s.emit(notify.EventServiceRemoved, project, service,
-			"no longer declared by the spec that owns this project")
+			withActor("no longer declared by the spec that owns this project, applied", who))
 	}
 	s.log.Info("applied services", "services", applied, "removed", removed, "index", index)
 	return ApplyResponse{Applied: applied, Removed: removed, Index: index}, 0, nil
@@ -1243,6 +1259,47 @@ func (s *Server) emit(name, project, service, message string) {
 	s.publish(notify.NewEvent(name, project, service, message, time.Now()))
 }
 
+// note records who changed a service, for the reconciler's deploy.started.
+// With nobody to name there is nothing to record: the reconciler already says
+// what changed, and "applied" alone would add no fact to it.
+func (s *Server) note(project, service, what, who string) {
+	if s.noteDeploy == nil || who == "" {
+		return
+	}
+	s.noteDeploy(project, service, what+" by "+who)
+}
+
+// actor names who made a request, the way a sentence wants it, or is empty
+// when nobody was resolved. It goes into an event's message (PRD v1.124): the
+// audit log has always had it, but whoever is paged about a removed service
+// is not reading the audit log.
+//
+// The unix socket's subject is the fixed word "local" and a token's is the
+// token's name, and neither reads as a person in "deleted by ...", so both
+// say what they are.
+func actor(r *http.Request) string {
+	id, ok := auth.FromContext(r.Context())
+	switch {
+	case !ok || id.Subject == "":
+		return ""
+	case id.Via == auth.MethodSocket:
+		return "a local admin"
+	case id.Via == auth.MethodToken:
+		return "token " + id.Subject
+	default:
+		return id.Subject
+	}
+}
+
+// withActor finishes a sentence with who did it, and leaves it alone when that
+// is unknown: an absent name is absent, never "unknown".
+func withActor(what, who string) string {
+	if who == "" {
+		return what
+	}
+	return what + " by " + who
+}
+
 func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("project")
 	service := r.PathValue("service")
@@ -1267,8 +1324,9 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 	s.wake()
 	// §11 promises this event for every deletion path (v1.83), and the prune
 	// was the only emitter until v1.100: a single-service delete was silent
-	// from every client. Who asked is the audit line's to say, not the event's.
-	s.emit(notify.EventServiceRemoved, project, service, "declaration deleted by request")
+	// from every client. It names who asked since v1.124.
+	s.emit(notify.EventServiceRemoved, project, service,
+		withActor("declaration deleted", actor(r)))
 	s.log.Info("deleted service", "service", key, "index", index)
 	writeJSON(w, http.StatusOK, ApplyResponse{Applied: []string{key}, Index: index})
 }
