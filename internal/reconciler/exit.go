@@ -82,14 +82,15 @@ func mebibytes(n uint64) string {
 // crashMessage renders a crash for the notification body. It falls back to the
 // bare exit code for a record written before v1.68 carried a reason: those
 // keep meaning exactly what they meant.
+//
+// The cause is exitCause's, so a failed init step reads the same here as in
+// the service-level events, and says that the task never started (v1.126).
 func crashMessage(record AllocRecord) string {
-	if record.LastExitMessage == "" {
-		return fmt.Sprintf("alloc %d exited with code %d", record.Index, record.LastExitCode)
+	cause := exitCause(record)
+	if cause == "" {
+		cause = fmt.Sprintf("exited with code %d", record.LastExitCode)
 	}
-	if record.LastExitReason == ExitOOMKilled {
-		return fmt.Sprintf("alloc %d OOM-killed: %s", record.Index, record.LastExitMessage)
-	}
-	return fmt.Sprintf("alloc %d %s", record.Index, record.LastExitMessage)
+	return fmt.Sprintf("alloc %d %s", record.Index, cause)
 }
 
 // applyPhase names where on the create path an alloc failed. It exists so the

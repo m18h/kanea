@@ -187,6 +187,21 @@
       rollout that converges after a reported failure still reports its success. A scale
       is not a deploy and sends <code>scale.up</code> or <code>scale.down</code>.
     </p>
+    <p>
+      Two events are about the service as a whole. <code>service.degraded</code> is sent
+      when fewer allocs are ready than the service declares and that has lasted a minute,
+      so a crash the restart policy fixes on its own stays a single
+      <code>service.crashed</code>. It says how many allocs are ready and what the first
+      one that is not is doing: which init step is running or failed, which step of
+      starting it failed (image, volumes, secrets, network and so on), which restart is
+      next, or that it has given up. It is sent once more if the service then loses its
+      last ready alloc. <code>service.recovered</code> follows when every declared alloc
+      has been ready for a minute, with how long the service was short. Neither is sent
+      while a rollout of the service is in flight (the <code>deploy.*</code> events cover
+      that) or for a service scaled to zero. A filter of
+      <code>["service.degraded", "service.recovered"]</code> is one page per incident and
+      one all-clear.
+    </p>
 
     <h2 id="spec-storage">storage</h2>
     <p>

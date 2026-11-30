@@ -123,21 +123,23 @@ func TestEveryKnownEventHasASeverity(t *testing.T) {
 		notify.EventFunctionInvokeFailed,
 		notify.EventSecretSynced, notify.EventSecretSyncFailed,
 		notify.EventServiceRemoved,
+		notify.EventServiceDegraded, notify.EventServiceRecovered,
 		notify.EventTest,
 	} {
 		if !contains(notify.KnownEvents(), name) {
 			t.Errorf("%s is not in KnownEvents", name)
 		}
 	}
-	// Twenty-seven from §11 (v1.39 added function.invoke_failed, and
+	// Twenty-nine from §11 (v1.39 added function.invoke_failed, and
 	// deliberately no function.invoked, which would be a metric at event
 	// cardinality; v1.44 added secret.synced/sync_failed; v1.69 added the four
-	// volume.* names; v1.83 added service.removed), plus notify.test: the test
-	// action's payload, which is in the vocabulary so it renders like any other
-	// event, and which the test action deliberately does not route through the
+	// volume.* names; v1.83 added service.removed; v1.126 added
+	// service.degraded/recovered), plus notify.test: the test action's
+	// payload, which is in the vocabulary so it renders like any other event,
+	// and which the test action deliberately does not route through the
 	// filters.
-	if got, want := len(notify.KnownEvents()), 28; got != want {
-		t.Errorf("KnownEvents has %d entries, want %d: §11 lists 27 plus notify.test", got, want)
+	if got, want := len(notify.KnownEvents()), 30; got != want {
+		t.Errorf("KnownEvents has %d entries, want %d: §11 lists 29 plus notify.test", got, want)
 	}
 }
 
