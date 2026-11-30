@@ -65,3 +65,78 @@ func TestReconcileAnnouncesARolloutFromStartToFinish(t *testing.T) {
 		}
 	}
 }
+
+// The service-level pair through real passes (PRD v1.126): a service whose
+// alloc runs out of restarts is announced as degraded once the minute is up,
+// stays silent while the restart that fixes it rolls, and is announced as
+// recovered once it has held.
+func TestReconcileAnnouncesADegradedServiceAndItsRecovery(t *testing.T) {
+	var events []notify.Event
+	h := newHarness(t, func(cfg *reconciler.Config) {
+		cfg.Emit = func(e notify.Event) { events = append(events, e) }
+	})
+	// Everything but the per-crash events, which have their own tests.
+	story := func() []string {
+		var out []string
+		for _, e := range events {
+			if e.Name != notify.EventServiceCrashed {
+				out = append(out, e.Name)
+			}
+		}
+		return out
+	}
+
+	d := desired(1)
+	d.Restart = reconciler.RestartPolicy{Attempts: 1}
+	h.setDesired(t, d)
+	h.reconcile(t)
+	h.reconcile(t)
+	id := reconciler.AllocID("shop", "web", 0)
+
+	// One restart allowed: the second crash is the end of the budget.
+	h.driver.crash(id, 1, h.now)
+	h.reconcile(t)
+	h.now = h.now.Add(15 * time.Second)
+	h.reconcile(t)
+	h.driver.crash(id, 1, h.now)
+	h.reconcile(t)
+	if got := h.allocRecord(t, 0).State; got != reconciler.AllocFailed {
+		t.Fatalf("alloc state = %q, want failed after the budget is spent", got)
+	}
+	if got := story(); len(got) != 0 {
+		t.Fatalf("announced before the minute was up: %q", got)
+	}
+
+	h.now = h.now.Add(time.Minute)
+	h.reconcile(t)
+	if got := story(); len(got) != 1 || got[0] != notify.EventServiceDegraded {
+		t.Fatalf("a minute short said %q, want service.degraded", got)
+	}
+	want := "0 of 1 allocs ready for the last 1m15s; alloc 0 gave up after 1 restart: exited with code 1"
+	if got := events[len(events)-1].Message; got != want {
+		t.Errorf("service.degraded = %q\n   want %q", got, want)
+	}
+
+	// The operator restarts it. The rollout has its own events, and the
+	// recovery waits until the new alloc has held for a minute.
+	d.Generation++
+	h.setDesired(t, d)
+	for range 4 {
+		h.reconcile(t)
+		h.now = h.now.Add(15 * time.Second)
+	}
+	h.now = h.now.Add(time.Minute)
+	h.reconcile(t)
+
+	wantStory := []string{
+		notify.EventServiceDegraded, notify.EventDeployStarted,
+		notify.EventDeploySucceeded, notify.EventServiceRecovered,
+	}
+	got := story()
+	if strings.Join(got, " ") != strings.Join(wantStory, " ") {
+		t.Fatalf("the story was %q\n   want %q", got, wantStory)
+	}
+	if msg := events[len(events)-1].Message; !strings.HasPrefix(msg, "1 alloc ready again after ") {
+		t.Errorf("service.recovered = %q, want how long the service was short", msg)
+	}
+}

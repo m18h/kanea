@@ -209,11 +209,12 @@ func TestADeployThatDoesNotConvergeIsReportedAsFailed(t *testing.T) {
 			"an alloc that cannot start at the deadline, with why",
 			next,
 			stuck(next, func(r *AllocRecord) {
-				r.State, r.LastExitMessage = AllocPending, "pull nginx:1.28: manifest unknown"
+				r.State, r.LastExitReason = AllocPending, ExitImageFailed
+				r.LastExitMessage = "pull nginx:1.28: manifest unknown"
 			}),
 			DeployDeadline,
 			"deploy.failed: not converged after 10m0s: 1 of 2 allocs ready; " +
-				"alloc 1 is pending: pull nginx:1.28: manifest unknown",
+				"alloc 1 cannot start: its image could not be fetched: pull nginx:1.28: manifest unknown",
 		},
 		{
 			"an alloc failing its health check at the deadline",

@@ -222,7 +222,7 @@ func (t *deployTracker) judge(
 			crashMessage(rec), restartCount(rec.Restarts), ready, d.Count, elapsed)
 	} else if now.Sub(cur.startedAt) >= DeployDeadline {
 		message = fmt.Sprintf("not converged after %s: %d of %d allocs ready; %s",
-			elapsed, ready, d.Count, t.laggard(d, cur.hash, records))
+			elapsed, ready, d.Count, t.laggard(d, cur.hash, records, now))
 	} else {
 		return cur, nil
 	}
@@ -245,10 +245,15 @@ func (t *deployTracker) ready(d Desired, want string, records map[string]AllocRe
 }
 
 func (t *deployTracker) isReady(d Desired, want string, rec AllocRecord) bool {
-	if rec.SpecHash != want || rec.State != AllocRunning {
-		return false
-	}
-	return !t.probing || !d.Check.configured() || rec.Healthy
+	return rec.SpecHash == want && allocReady(d, rec, t.probing)
+}
+
+// rolling reports whether a service has a rollout that has not converged.
+// The degraded tracker stays silent for those: a rolling update is short of
+// its count by design, and the deploy events report the one that fails.
+func (t *deployTracker) rolling(key string) bool {
+	cur, ok := t.rollouts[key]
+	return ok && !cur.settled
 }
 
 // exhausted finds an alloc of the wanted spec that has run out of restarts.
@@ -264,27 +269,12 @@ func exhausted(d Desired, want string, records map[string]AllocRecord) (AllocRec
 
 // laggard says what the first alloc that is not ready is doing, which is the
 // sentence a reader of "not converged" needs next.
-func (t *deployTracker) laggard(d Desired, want string, records map[string]AllocRecord) string {
+func (t *deployTracker) laggard(d Desired, want string, records map[string]AllocRecord, now time.Time) string {
 	for i := range d.Count {
-		rec, ok := records[AllocID(d.Project, d.Service, i)]
-		switch {
-		case !ok:
-			return fmt.Sprintf("alloc %d has not been created", i)
-		case t.isReady(d, want, rec):
+		if t.isReady(d, want, records[AllocID(d.Project, d.Service, i)]) {
 			continue
-		case rec.SpecHash != want:
-			return fmt.Sprintf("alloc %d is still on the previous spec", i)
-		case rec.State != AllocRunning:
-			out := fmt.Sprintf("alloc %d is %s", i, rec.State)
-			if rec.LastExitMessage != "" {
-				out += ": " + rec.LastExitMessage
-			}
-			return out
-		case rec.HealthMessage != "":
-			return fmt.Sprintf("alloc %d is failing its health check: %s", i, rec.HealthMessage)
-		default:
-			return fmt.Sprintf("alloc %d has not passed its health check", i)
 		}
+		return allocTrouble(d, records, i, want, now)
 	}
 	return "every alloc is ready"
 }

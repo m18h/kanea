@@ -262,6 +262,7 @@ type Reconciler struct {
 	breaker *Breaker
 	emit    func(notify.Event)
 	deploys *deployTracker
+	degrade *degradedTracker
 	now     func() time.Time
 
 	vips        *vipAllocator
@@ -335,6 +336,7 @@ func New(cfg Config) (*Reconciler, error) {
 		breaker:       cfg.Breaker,
 		emit:          cfg.Emit,
 		deploys:       newDeployTracker(cfg.Prober != nil),
+		degrade:       newDegradedTracker(cfg.Prober != nil, cfg.Now()),
 		now:           cfg.Now,
 		interval:      cfg.Interval,
 		stopGrace:     cfg.StopGrace,
@@ -476,7 +478,11 @@ func (r *Reconciler) Reconcile(ctx context.Context) (Result, error) {
 	// The deploy events (PRD v1.125), from the records as this pass found
 	// them and before it plans: deploy.started precedes the first action of
 	// the rollout it names, and the outcome is read off a later pass.
-	for _, event := range r.deploys.observe(desired, records, deployNotes, world.Now) {
+	events := r.deploys.observe(desired, records, deployNotes, world.Now)
+	// The service-level pair (PRD v1.126), after the deploy tracker because
+	// it stays silent for a service whose rollout is still in flight.
+	events = append(events, r.degrade.observe(desired, records, r.deploys.rolling, world.Now)...)
+	for _, event := range events {
 		if r.emit != nil {
 			r.emit(event)
 		}

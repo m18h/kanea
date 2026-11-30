@@ -27,6 +27,12 @@ const (
 	EventServiceUnhealthy = "service.unhealthy"
 	EventServiceHealthy   = "service.healthy"
 	EventServiceCrashed   = "service.crashed"
+	// EventServiceDegraded and EventServiceRecovered are about the service,
+	// not one alloc (v1.126): fewer allocs ready than declared for long
+	// enough that the restart policy has not fixed it, and whole again for
+	// long enough to believe it.
+	EventServiceDegraded  = "service.degraded"
+	EventServiceRecovered = "service.recovered"
 	// EventServiceRemoved fires when a service's declaration is deleted.
 	// Added with the prune (v1.83), and it closes an older silence: nothing
 	// announced a deletion before, from any path.
@@ -166,6 +172,11 @@ var severities = map[string]Severity{
 	// time a human reads this the restart has happened, and the thing worth
 	// knowing is that it was needed.
 	EventServiceCrashed: SeverityError,
+	// An error where service.unhealthy is a warning: that one is a single
+	// alloc's probe, this one is a service that has been short for a minute
+	// and has not repaired itself.
+	EventServiceDegraded:  SeverityError,
+	EventServiceRecovered: SeverityInfo,
 	// A warning, not an error: a removal is something an operator asked for.
 	// It is not info either, because it is the one routine operation with no
 	// undo, and someone reading a digest should see it.
