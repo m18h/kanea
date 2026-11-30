@@ -26,7 +26,9 @@ type Fleet interface {
 	// Services lists what is running and what policy governs it.
 	Services(ctx context.Context) ([]Service, error)
 	// SetCount records a new desired count. The reconciler does the rest.
-	SetCount(ctx context.Context, service string, count int) error
+	// why is the cause in words, for the event the write emits; it may be
+	// empty when the decision carries none.
+	SetCount(ctx context.Context, service string, count int, why string) error
 }
 
 // Recorder receives scaling decisions that were acted on, for the event log
@@ -141,7 +143,7 @@ func (l *Loop) Once(ctx context.Context) (changed int, err error) {
 			}
 		}
 
-		if err := l.fleet.SetCount(ctx, svc.Key, decision.Desired); err != nil {
+		if err := l.fleet.SetCount(ctx, svc.Key, decision.Desired, scaleCause(decision)); err != nil {
 			// Not fatal to the pass: one service failing to scale must not stop
 			// the rest. The cooldown is deliberately not started, so this is
 			// retried on the next tick.
@@ -167,4 +169,18 @@ func (l *Loop) Once(ctx context.Context) (changed int, err error) {
 		}
 	}
 	return changed, nil
+}
+
+// scaleCause says why a decision scales, for the event the fleet emits.
+//
+// It deliberately leaves out the "2 → 4" part: the event already leads with
+// the counts, and repeating them would push the cause, which is the half a
+// paged reader does not have, further down the line. The rule's numbers are
+// preferred over the evaluator's sentence because they are what an operator
+// compares against the policy they wrote.
+func scaleCause(d Decision) string {
+	if d.Rule != "" {
+		return fmt.Sprintf("%s %.1f against a target of %.1f", d.Rule, d.Observed, d.Target)
+	}
+	return d.Reason
 }

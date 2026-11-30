@@ -458,30 +458,53 @@ func Render(batch []Event) string {
 		return batch[0].String()
 	}
 
+	// The header names the node when every line shares it, which is always
+	// for a dispatcher's own batch; the lines then leave it out.
+	shared := commonNode(batch) != ""
 	var b strings.Builder
 	b.WriteString(title(batch))
 	for _, e := range batch {
 		b.WriteString("\n• ")
-		b.WriteString(e.String())
+		b.WriteString(e.line(!shared))
 	}
 	return b.String()
 }
 
+// commonNode is the node every event of a batch came from, or empty when they
+// differ or none is named.
+func commonNode(batch []Event) string {
+	if len(batch) == 0 {
+		return ""
+	}
+	node := batch[0].Node
+	for _, e := range batch[1:] {
+		if e.Node != node {
+			return ""
+		}
+	}
+	return node
+}
+
 // title is the one-line summary a batch leads with.
 func title(batch []Event) string {
+	var out string
 	switch len(batch) {
 	case 0:
 		return "kanea"
 	case 1:
 		e := batch[0]
+		out = "kanea: " + e.Name
 		if subject := e.Subject(); subject != "" {
-			return fmt.Sprintf("kanea: %s %s", e.Name, subject)
+			out += " " + subject
 		}
-		return "kanea: " + e.Name
 	default:
-		return fmt.Sprintf("kanea: %d events in %s",
+		out = fmt.Sprintf("kanea: %d events in %s",
 			len(batch), span(batch).Round(time.Second))
 	}
+	if node := commonNode(batch); node != "" {
+		out += " on " + node
+	}
+	return out
 }
 
 // span is how long a batch covers.

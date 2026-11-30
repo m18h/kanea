@@ -52,6 +52,8 @@ type pipelineSettings struct {
 	secrets gitops.Resolver
 	notify  chan<- struct{}
 	emit    func(notify.Event)
+	// note tells the reconciler a deploy came from a build (PRD v1.125).
+	note func(project, service, text string)
 }
 
 // buildPipelines assembles the pipeline stack.
@@ -84,7 +86,7 @@ func buildPipelines(cfg pipelineSettings, logger *slog.Logger) (*gitops.Service,
 			// Only the lost builds notify. A queued run that was cancelled is
 			// the same non-event the graceful drain treats it as.
 			cfg.emit(notify.NewEvent(notify.EventBuildFailed, run.Project, run.Service,
-				"build "+gitops.ShortID(run.ID)+" failed: "+run.Error, time.Now()))
+				run.FailedMessage(), time.Now()))
 		}
 	}
 	builder, err := gitops.NewBuilder(gitops.BuilderConfig{
@@ -104,7 +106,7 @@ func buildPipelines(cfg pipelineSettings, logger *slog.Logger) (*gitops.Service,
 		Builder: builder,
 		// A build that produced a digest and did not deploy it is a build
 		// nobody asked for, so the deployer is not optional here.
-		Deployer: storeDeployer{store: cfg.store, notify: cfg.notify, log: logger},
+		Deployer: storeDeployer{store: cfg.store, notify: cfg.notify, note: cfg.note, log: logger},
 		Secrets:  cfg.secrets,
 		Registry: cfg.registry,
 		LogDir:   cfg.logDir,
@@ -283,6 +285,7 @@ func (a storeApplier) Apply(ctx context.Context, spec *jobspec.Spec) ([]string, 
 type storeDeployer struct {
 	store  store.Store
 	notify chan<- struct{}
+	note   func(project, service, text string)
 	log    *slog.Logger
 }
 
@@ -316,6 +319,11 @@ func (d storeDeployer) Deploy(ctx context.Context, project, service, imageRef st
 	}
 	if _, err := d.store.Apply(ctx, mut); err != nil {
 		return fmt.Errorf("deploy %s: %w", key, err)
+	}
+	if d.note != nil {
+		// After the write, before the wake: the pass that sees the new image
+		// then finds out where it came from (PRD v1.125).
+		d.note(project, service, "deployed by a pipeline build")
 	}
 	d.log.Info("deployed a built image", "service", key, "image", imageRef, "previous", previous)
 	if len(moved) > 0 {

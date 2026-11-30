@@ -59,6 +59,13 @@ type Replicator struct {
 	// coalesces them, but the right number to send is two: it broke, it came
 	// back.
 	failing atomic.Bool
+	// failingSince is when the current run of failures began, in Unix
+	// nanoseconds, and zero while replication is healthy. The recovery message
+	// uses it to say how long backups were down, which is the question a reader
+	// has when the "working again" page arrives. Atomic like its neighbours:
+	// report runs on the Run goroutine alone today, and this keeps it safe if
+	// that ever changes.
+	failingSince atomic.Int64
 
 	// shipped is the highest index known to be in the sink.
 	shipped atomic.Uint64
@@ -298,18 +305,57 @@ func (r *Replicator) report(err error, what string) {
 	if r.failing.Swap(failed) == failed {
 		return // no change
 	}
+	now := r.now()
+	// Recorded before the emit check, so the outage is timed whether or not
+	// anything is listening.
+	var since int64
+	if failed {
+		r.failingSince.Store(now.UnixNano())
+	} else {
+		since = r.failingSince.Swap(0)
+	}
 	if r.emit == nil {
 		return
 	}
 
 	if failed {
+		// The error and the last good upload are in the message itself: text
+		// channels render nothing else, and "how much is unprotected" is what
+		// the reader needs before deciding whether this can wait.
 		r.emit(notify.NewEvent(notify.EventBackupFailed, "", "",
-			fmt.Sprintf("state replication to %s is failing while %s", r.archiver.Sink(), what),
-			r.now()).WithDetail(err.Error()))
+			fmt.Sprintf("state replication to %s is failing while %s: %s; %s",
+				r.archiver.Sink(), what, err.Error(), r.lastUploadClause()),
+			now).WithDetail(err.Error()))
 		return
 	}
-	r.emit(notify.NewEvent(notify.EventBackupSucceeded, "", "",
-		fmt.Sprintf("state replication to %s is working again", r.archiver.Sink()), r.now()))
+	message := fmt.Sprintf("state replication to %s is working again", r.archiver.Sink())
+	// An unknown or nonsensical start (a clock stepped backwards) is left out
+	// rather than rendered as a zero or negative outage.
+	if since != 0 {
+		if down := now.Sub(time.Unix(0, since)); down >= 0 {
+			message += " after " + formatOutage(down)
+		}
+	}
+	r.emit(notify.NewEvent(notify.EventBackupSucceeded, "", "", message, now))
+}
+
+// lastUploadClause says when the sink last received anything, segment or
+// snapshot, whichever is later.
+func (r *Replicator) lastUploadClause() string {
+	last := max(r.lastSegmentAt.Load(), r.lastSnapshotAt.Load())
+	if last == 0 {
+		return "nothing has been uploaded since kanead started"
+	}
+	return "last successful upload " + time.Unix(0, last).UTC().Format(time.RFC3339)
+}
+
+// formatOutage renders a duration at the precision a person reads: whole
+// seconds, or milliseconds for an outage shorter than one.
+func formatOutage(d time.Duration) string {
+	if d >= time.Second {
+		return d.Round(time.Second).String()
+	}
+	return d.Round(time.Millisecond).String()
 }
 
 // Status reports the replicator's own health.

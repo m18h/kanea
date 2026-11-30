@@ -325,6 +325,8 @@ func nfsMount(target string) Request {
 	return Request{
 		Resource: Resource{Name: "nas", Type: TypeNFS, Server: "10.0.0.5", Export: "/tank"},
 		Target:   target,
+		Project:  "shop",
+		Service:  "web",
 	}
 }
 
@@ -402,6 +404,63 @@ func TestAMountRecoveryIsAnnouncedOnce(t *testing.T) {
 	got := events.names()
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Errorf("events = %v, want %v", got, want)
+	}
+}
+
+// The pair must stand on its own for a reader with no dashboard open: both
+// events name the owner of the mount, and the recovery says how long it was
+// gone.
+func TestMountEventsNameTheOwnerAndTheOutage(t *testing.T) {
+	tests := []struct {
+		name          string
+		gone          time.Duration
+		wantRecovered string
+	}{
+		{"minutes round to seconds", 90*time.Second + 400*time.Millisecond,
+			"volume mount nas is available again after 1m30s"},
+		{"under a second rounds to milliseconds", 250*time.Millisecond + 300*time.Microsecond,
+			"volume mount nas is available again after 250ms"},
+		{"no measurable span is omitted, not rendered as zero", 0,
+			"volume mount nas is available again"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := newFakeRunner()
+			runner.failWith["mount"] = errors.New("server not responding")
+			events := &collector{}
+			m := mountManagerWithEvents(t, runner, events)
+			clock := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+			m.now = func() time.Time { return clock }
+			target := t.TempDir()
+
+			_ = m.Ensure(context.Background(), nfsMount(target))
+			delete(runner.failWith, "mount")
+			// Clear the backoff so the next Ensure actually attempts a mount.
+			m.mounts[target].failures = 0
+			clock = clock.Add(tc.gone)
+			if err := m.Ensure(context.Background(), nfsMount(target)); err != nil {
+				t.Fatalf("Ensure: %v", err)
+			}
+
+			events.mu.Lock()
+			defer events.mu.Unlock()
+			if len(events.events) != 2 {
+				t.Fatalf("got %d events, want a failure and a recovery", len(events.events))
+			}
+			failed, recovered := events.events[0], events.events[1]
+			for _, e := range events.events {
+				if e.Project != "shop" || e.Service != "web" {
+					t.Errorf("%s is addressed to %q/%q, want shop/web", e.Name, e.Project, e.Service)
+				}
+			}
+			if !strings.HasPrefix(failed.Message, "volume mount nas is not available: ") ||
+				!strings.Contains(failed.Message, "server not responding") {
+				t.Errorf("failure message = %q, want the mount name and the cause", failed.Message)
+			}
+			if recovered.Message != tc.wantRecovered {
+				t.Errorf("recovery message = %q, want %q", recovered.Message, tc.wantRecovered)
+			}
+		})
 	}
 }
 

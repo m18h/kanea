@@ -105,6 +105,9 @@ func TestTheAgentWiresTheAPIServersOptionalDependencies(t *testing.T) {
 		// and an empty policy pulls on a node whose images stanza says never.
 		"DebugImage":      "kanea.hcl's debug { image } is parsed and never offered to a session (PRD v1.120)",
 		"DebugPullPolicy": "a debug image is pulled on a node whose images stanza says never (PRD v1.120)",
+		// Nil here loses only a clause, which is why nothing else would
+		// notice: deploy.started still fires, and stops saying who applied it.
+		"NoteDeploy": "deploy.started never says who applied or restarted the service (PRD v1.125)",
 	}
 
 	fset := token.NewFileSet()
@@ -204,5 +207,60 @@ func TestTheAgentWiresTheBuildEgressIdentity(t *testing.T) {
 		if !found[field] {
 			t.Errorf("agent.go builds datapath.Config without %s: %s", field, consequence)
 		}
+	}
+}
+
+// TestTheDaemonWiresWhatAnEventSaysAboutItsOrigin is the same guard over the
+// two optional fields that carry where an event came from (PRD v1.124,
+// v1.125). Both are optional so that tests need not set them, and both fail
+// in the quietest way there is: every notification still arrives, one fact
+// short.
+func TestTheDaemonWiresWhatAnEventSaysAboutItsOrigin(t *testing.T) {
+	cases := []struct {
+		file, pkg, field, consequence string
+	}{
+		{"notify.go", "notify", "Node", "no notification names the node it came from"},
+		{"agent.go", "autoupdate", "Note", "an auto-update's deploy.started does not say it was one"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.pkg+"."+tc.field, func(t *testing.T) {
+			file, err := parser.ParseFile(token.NewFileSet(), tc.file, nil, 0)
+			if err != nil {
+				t.Fatalf("parse %s: %v", tc.file, err)
+			}
+
+			var seen, found bool
+			ast.Inspect(file, func(n ast.Node) bool {
+				lit, ok := n.(*ast.CompositeLit)
+				if !ok {
+					return true
+				}
+				sel, ok := lit.Type.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "Config" {
+					return true
+				}
+				if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != tc.pkg {
+					return true
+				}
+				seen = true
+				for _, elt := range lit.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					if key, ok := kv.Key.(*ast.Ident); ok && key.Name == tc.field {
+						found = true
+					}
+				}
+				return false
+			})
+
+			if !seen {
+				t.Fatalf("no %s.Config literal in %s; this test can no longer see what it guards", tc.pkg, tc.file)
+			}
+			if !found {
+				t.Errorf("%s builds %s.Config without %s: %s", tc.file, tc.pkg, tc.field, tc.consequence)
+			}
+		})
 	}
 }

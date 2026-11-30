@@ -19,6 +19,8 @@ type fleet struct {
 	setErr  error
 	failFor string
 	calls   []scaling.Service
+	// whys holds the cause handed over with each accepted call, in order.
+	whys []string
 }
 
 func (f *fleet) Services(context.Context) ([]scaling.Service, error) {
@@ -27,13 +29,14 @@ func (f *fleet) Services(context.Context) ([]scaling.Service, error) {
 	return append([]scaling.Service(nil), f.services...), nil
 }
 
-func (f *fleet) SetCount(_ context.Context, service string, count int) error {
+func (f *fleet) SetCount(_ context.Context, service string, count int, why string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.setErr != nil && (f.failFor == "" || f.failFor == service) {
 		return f.setErr
 	}
 	f.calls = append(f.calls, scaling.Service{Key: service, Count: count})
+	f.whys = append(f.whys, why)
 	for i := range f.services {
 		if f.services[i].Key == service {
 			f.services[i].Count = count
@@ -105,6 +108,24 @@ func TestLoopAppliesADecision(t *testing.T) {
 	}
 	if len(f.calls) != 1 || f.calls[0].Count != 4 {
 		t.Fatalf("SetCount calls = %+v; want one to 4", f.calls)
+	}
+}
+
+func TestLoopTellsTheFleetWhyItScaled(t *testing.T) {
+	// The fleet turns this into the scale event's message, which is all a
+	// paged reader sees, so it has to name the rule and both numbers.
+	f := &fleet{services: []scaling.Service{busyService("shop/web", 2)}}
+	loop, h := newLoop(t, f)
+	h.feed("shop/web", scaling.MetricCPU, 140, 6)
+
+	if _, err := loop.Once(context.Background()); err != nil {
+		t.Fatalf("Once: %v", err)
+	}
+	if len(f.whys) != 1 {
+		t.Fatalf("SetCount whys = %q; want exactly one", f.whys)
+	}
+	if want := "cpu 140.0 against a target of 70.0"; f.whys[0] != want {
+		t.Errorf("why = %q, want %q", f.whys[0], want)
 	}
 }
 

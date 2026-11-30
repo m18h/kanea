@@ -61,6 +61,9 @@ func runCertificates(ctx context.Context, c *certificates, st store.Store,
 	failures := 0
 	pass := func() time.Duration {
 		next := certCheckInterval
+		// What a failure on this pass will say about its retry (PRD v1.124):
+		// the delay the loop is about to choose if the pass fails.
+		announcer.retryIn = certRetryDelay(failures + 1)
 		if err := syncCertificates(ctx, c, st, baseDomain, nodeDefault, logger, emit, announcer); err != nil {
 			failures++
 			next = certRetryDelay(failures)
@@ -200,7 +203,7 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 			// place rather than withdrawing certificates that still work.
 			logger.Error("certificate source failed", "mode", mode, "error", err)
 			emitCert(emit, notify.EventCertFailed, "",
-				string(mode)+" certificates failed: "+err.Error())
+				certSourceFailure(mode, err, announcer.retryIn))
 			rows = append(rows, unservedRows(mode, reqs, previous, err.Error(), &now)...)
 			if firstErr == nil {
 				firstErr = err
@@ -212,7 +215,7 @@ func syncCertificates(ctx context.Context, c *certificates, st store.Store,
 				"mode", mode, "service", f.Request.Service,
 				"domains", strings.Join(f.Request.Domains, ", "), "error", f.Err)
 			emitCert(emit, notify.EventCertFailed, primaryDomain(f.Request.Domains),
-				f.Request.Service+": "+f.Err.Error())
+				certRequestFailure(f.Request, f.Err, announcer.retryIn, res.Certificates, now))
 			if firstErr == nil {
 				firstErr = f.Err
 			}
@@ -419,6 +422,9 @@ type certAnnouncer struct {
 	// start has shown nothing yet, and a pass-wide flag would turn its
 	// recovery into the burst this exists to remove.
 	answered map[certsource.Mode]bool
+	// retryIn is how long the loop will wait after a failed pass, for the
+	// failure's own message. Zero when the caller does not schedule one.
+	retryIn time.Duration
 }
 
 func newCertAnnouncer(started time.Time) *certAnnouncer {
@@ -475,6 +481,47 @@ func emitCert(emit func(notify.Event), name, domain, message string) {
 		return
 	}
 	emit(notify.NewEvent(name, "", "", message, time.Now()).WithDetail(domain))
+}
+
+// certRequestFailure is what cert.failed says about one request (PRD v1.124).
+//
+// The error alone leaves out the two things that decide how urgent it is:
+// when Kanea tries again, and whether the name is still being served. A failed
+// renewal of a certificate with sixty days left is a note for the morning; a
+// failed first issuance is a name answering nothing right now.
+func certRequestFailure(
+	req certsource.Request, cause error, retryIn time.Duration, held []certsource.Certificate, now time.Time,
+) string {
+	message := req.Service + ": " + cause.Error() + certRetryClause(retryIn)
+	primary := primaryDomain(req.Domains)
+	for _, cert := range held {
+		if !slices.Contains(cert.Domains, primary) {
+			continue
+		}
+		if cert.NotAfter.After(now) {
+			return message + "; the certificate in service is valid until " + cert.NotAfter.Format(time.DateOnly)
+		}
+		return message + "; the certificate in service expired on " + cert.NotAfter.Format(time.DateOnly)
+	}
+	return message + "; no certificate is held for this name"
+}
+
+// certSourceFailure is what cert.failed says when a whole source could not
+// run. Nothing was withdrawn: what it last published is still what the edge
+// serves, and saying so is the difference between "look into it" and "the
+// site is down".
+func certSourceFailure(mode certsource.Mode, cause error, retryIn time.Duration) string {
+	return string(mode) + " certificates failed: " + cause.Error() + certRetryClause(retryIn) +
+		"; certificates already published stay in service"
+}
+
+// certRetryClause says when the loop tries again, or nothing when no retry is
+// scheduled by the caller.
+func certRetryClause(retryIn time.Duration) string {
+	if retryIn <= 0 {
+		return ""
+	}
+	return "; retrying in " + shortDuration(retryIn)
 }
 
 // certRequests reads desired state and groups what needs a certificate by the
