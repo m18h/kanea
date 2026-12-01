@@ -56,8 +56,8 @@ func discardChanges(ctx context.Context, st store.Store, log *slog.Logger) {
 	// Counted whether or not the pass finished: a prune works in bounded
 	// transactions, so one interrupted by a shutdown still dropped what it says.
 	if dropped >= backlogWorthSaying {
-		log.Info("dropped change records nothing will ship",
-			"records", dropped, "detail", "no backup destination is configured")
+		log.Info("dropped change records nothing will ship", "records", dropped,
+			"detail", "no backup destination is configured; state.db is compacted at kanead's next start if most of it is now free")
 	} else if dropped > 0 {
 		log.Debug("dropped change records nothing will ship", "records", dropped)
 	}
