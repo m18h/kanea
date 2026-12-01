@@ -504,6 +504,78 @@ func TestPruneChanges(t *testing.T) {
 	}
 }
 
+func TestPruneChangesCrossesItsBatchBound(t *testing.T) {
+	// PRD v1.128: a prune works in bounded transactions, because one
+	// transaction over a backlog is the backlog in memory. What has to survive
+	// the batching is the contract: everything at or below upto goes, however
+	// many transactions that takes, and nothing above it does.
+	ctx := context.Background()
+	s := newStore(t)
+
+	const perApply = 400 // four applies: 1200 records to drop, past one batch
+	for range 4 {
+		muts := make([]store.Mutation, 0, perApply)
+		for i := range perApply {
+			muts = append(muts, store.Mutation{
+				Op: store.OpPut, Kind: store.KindEvent, Key: fmt.Sprintf("e%03d", i), Value: []byte(`{}`),
+			})
+		}
+		if _, err := s.Apply(ctx, muts...); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	}
+
+	pruned, err := s.PruneChanges(ctx, 3)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if pruned != 3*perApply {
+		t.Fatalf("pruned = %d, want %d", pruned, 3*perApply)
+	}
+	changes, err := s.Changes(ctx, 0, store.MaxListLimit)
+	if err != nil {
+		t.Fatalf("changes: %v", err)
+	}
+	if len(changes) != perApply || changes[0].Index != 4 {
+		t.Fatalf("%d changes remain, the first at index %d; want %d, all at index 4",
+			len(changes), changes[0].Index, perApply)
+	}
+}
+
+func TestPruneChangesWithNothingToDropWritesNothing(t *testing.T) {
+	// A node with no backup destination prunes every minute, and on a quiet
+	// node there is nothing to drop. An empty bbolt write transaction still
+	// commits a meta page, so "nothing to do" has to be decided without one.
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := store.Open(store.Options{Path: path})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	index := put(t, s, store.KindEvent, "e0", service{Name: "e"})
+	if _, err := s.PruneChanges(ctx, index); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the database file: %v", err)
+	}
+
+	pruned, err := s.PruneChanges(ctx, index)
+	if err != nil || pruned != 0 {
+		t.Fatalf("second prune = %d, %v; want 0, nil", pruned, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the database file: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Error("a prune with nothing to drop rewrote the database file")
+	}
+}
+
 func TestReopenPreservesStateAndIndex(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -647,6 +719,61 @@ func TestCompactProducesAReadableCopy(t *testing.T) {
 	}
 	if idx, err := copied.Index(ctx); err != nil || idx != 50 {
 		t.Errorf("compacted index = %d, %v; want 50", idx, err)
+	}
+}
+
+func TestCompactCopiesMoreThanOneTransactionHolds(t *testing.T) {
+	// PRD v1.128: the copy commits every 16 MiB instead of once, because one
+	// transaction for the whole database is the whole database in memory. This
+	// one is larger than that bound, so its copy is several transactions, and
+	// has to be complete all the same.
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := store.Open(store.Options{Path: filepath.Join(dir, "state.db")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	const records = 16
+	value := []byte(`"` + strings.Repeat("x", 1<<20) + `"`)
+	for i := range records {
+		if _, err := s.Apply(ctx, store.Mutation{
+			Op: store.OpPut, Kind: store.KindKV, Key: fmt.Sprintf("big/%02d", i), Value: value,
+		}); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	}
+	dst := filepath.Join(dir, "compacted.db")
+	if err := store.Compact(ctx, s, dst); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	copied, err := store.Open(store.Options{Path: dst})
+	if err != nil {
+		t.Fatalf("open compacted: %v", err)
+	}
+	defer copied.Close()
+
+	for i := range records {
+		key := fmt.Sprintf("big/%02d", i)
+		rec, err := copied.Get(ctx, store.KindKV, key)
+		if err != nil {
+			t.Fatalf("get %s from the copy: %v", key, err)
+		}
+		if len(rec.Value) != len(value) {
+			t.Errorf("%s is %d bytes in the copy, want %d", key, len(rec.Value), len(value))
+		}
+	}
+	if idx, err := copied.Index(ctx); err != nil || idx != records {
+		t.Errorf("compacted index = %d, %v; want %d", idx, err, records)
+	}
+	// The change log is copied with the records it describes: a snapshot taken
+	// between two ships must not lose what the first one has not sent.
+	changes, err := copied.Changes(ctx, 0, store.MaxListLimit)
+	if err != nil || len(changes) != records {
+		t.Errorf("the copy holds %d changes, %v; want %d", len(changes), err, records)
 	}
 }
 

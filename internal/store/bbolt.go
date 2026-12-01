@@ -419,18 +419,54 @@ func (s *boltStore) Changes(ctx context.Context, since uint64, limit int) ([]Cha
 	return out, nil
 }
 
+// Prune batch bounds (PRD v1.128). bbolt keeps every page a write transaction
+// touches in memory until it commits, so one transaction over a backlog is the
+// backlog on the heap; a node whose log had never been pruned held 19 GB of it.
+// Records bound the common case, bytes the one where each change carries a
+// large value.
+const (
+	pruneBatchRecords = 1000
+	pruneBatchBytes   = 8 << 20
+)
+
 func (s *boltStore) PruneChanges(ctx context.Context, upto uint64) (int, error) {
-	if err := s.check(ctx); err != nil {
+	pruned := 0
+	for {
+		if err := s.check(ctx); err != nil {
+			return pruned, err
+		}
+		n, err := s.pruneBatch(upto)
+		pruned += n
+		if err != nil || n == 0 {
+			return pruned, err
+		}
+	}
+}
+
+// pruneBatch drops one bounded run of the oldest change records at or below
+// upto, and reports zero when none is left.
+func (s *boltStore) pruneBatch(upto uint64) (int, error) {
+	// Looked at in a read transaction first. An empty write transaction still
+	// commits a meta page, and "nothing to prune" is the steady state of a
+	// caller that asks every minute.
+	pending := false
+	err := s.db.View(func(tx *bolt.Tx) error {
+		k, _ := tx.Bucket(bucketChanges).Cursor().First()
+		pending = k != nil && decodeUint64(k[:8]) <= upto
+		return nil
+	})
+	if err != nil || !pending {
 		return 0, err
 	}
-	pruned := 0
-	err := s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketChanges)
-		cur := b.Cursor()
-		for k, _ := cur.First(); k != nil; k, _ = cur.Next() {
-			if decodeUint64(k[:8]) > upto {
+
+	pruned, size := 0, 0
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		cur := tx.Bucket(bucketChanges).Cursor()
+		for k, v := cur.First(); k != nil; k, v = cur.Next() {
+			if decodeUint64(k[:8]) > upto || pruned == pruneBatchRecords || size >= pruneBatchBytes {
 				return nil
 			}
+			size += len(k) + len(v)
 			if err := cur.Delete(); err != nil {
 				return err
 			}
@@ -438,8 +474,17 @@ func (s *boltStore) PruneChanges(ctx context.Context, upto uint64) (int, error) 
 		}
 		return nil
 	})
-	return pruned, err
+	if err != nil {
+		return 0, err // rolled back: nothing in this batch was dropped
+	}
+	return pruned, nil
 }
+
+// compactTxMaxSize bounds one transaction of a compacting copy (PRD v1.128).
+// Zero, which this was, means a single transaction for the whole database: every
+// copied page stays in memory until the one commit, so a snapshot cost as much
+// RAM as the file was large, in the process the OOM killer reaches last.
+const compactTxMaxSize = 16 << 20
 
 // Compact rewrites the database into dst. bbolt never shrinks in place, so
 // without this the file (and every backup derived from it) grows forever
@@ -459,7 +504,7 @@ func Compact(ctx context.Context, s Store, dst string) error {
 	if err != nil {
 		return fmt.Errorf("compact open %s: %w", dst, err)
 	}
-	if err := bolt.Compact(out, bs.db, 0); err != nil {
+	if err := bolt.Compact(out, bs.db, compactTxMaxSize); err != nil {
 		return errors.Join(fmt.Errorf("compact: %w", err), out.Close())
 	}
 	// Close, not defer: a compacted copy that failed to flush is worse than no

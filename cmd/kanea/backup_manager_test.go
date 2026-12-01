@@ -152,7 +152,7 @@ func TestManagerAnswersNotConfigured(t *testing.T) {
 	// method rather than a nil-interface panic: the API maps it to the 503 an
 	// absent backup subsystem always answered with.
 	ctx := context.Background()
-	m := newBackupManager(slog.New(slog.DiscardHandler))
+	m := newBackupManager(nil, slog.New(slog.DiscardHandler))
 
 	if _, err := m.List(ctx); !errors.Is(err, backup.ErrNotConfigured) {
 		t.Errorf("List = %v, want ErrNotConfigured", err)
@@ -188,7 +188,7 @@ func TestSwapToAFailingDestinationLeavesTheOldReplicationRunning(t *testing.T) {
 	oldDir := t.TempDir()
 
 	oldSvc := newDirBackupService(t, st, dataDir, oldDir)
-	m := newBackupManager(slog.New(slog.DiscardHandler))
+	m := newBackupManager(st, slog.New(slog.DiscardHandler))
 	startManager(t, m, oldSvc, sourceFile)
 
 	committed := false
@@ -229,7 +229,7 @@ func TestSwapShipsTheFinalSegmentToTheOldDestination(t *testing.T) {
 	writeMasterKey(t, dataDir)
 	oldDir, newDir := t.TempDir(), t.TempDir()
 
-	m := newBackupManager(slog.New(slog.DiscardHandler))
+	m := newBackupManager(st, slog.New(slog.DiscardHandler))
 	startManager(t, m, newDirBackupService(t, st, dataDir, oldDir), sourceFile)
 
 	// Wait out the old pipeline's startup snapshot first, so the change below
@@ -280,7 +280,7 @@ func TestSwapToNilStopsReplication(t *testing.T) {
 	dataDir := t.TempDir()
 	writeMasterKey(t, dataDir)
 
-	m := newBackupManager(slog.New(slog.DiscardHandler))
+	m := newBackupManager(st, slog.New(slog.DiscardHandler))
 	startManager(t, m, newDirBackupService(t, st, dataDir, t.TempDir()), sourceFile)
 
 	committed := false
@@ -299,6 +299,74 @@ func TestSwapToNilStopsReplication(t *testing.T) {
 	if _, err := m.List(ctx); !errors.Is(err, backup.ErrNotConfigured) {
 		t.Errorf("List after the stop = %v, want ErrNotConfigured", err)
 	}
+}
+
+// changeLogIsEmpty is the condition the v1.128 tests wait for.
+func changeLogIsEmpty(t *testing.T, st store.Store) bool {
+	t.Helper()
+	changes, err := st.Changes(context.Background(), 0, 1)
+	if err != nil {
+		t.Fatalf("read the change log: %v", err)
+	}
+	return len(changes) == 0
+}
+
+func TestANodeWithNoDestinationKeepsItsChangeLogEmpty(t *testing.T) {
+	// PRD v1.128. The replicator was the only thing that pruned the change
+	// log, so a node with no destination kept every mutation it ever made: 19
+	// GB of them on the node this was found on. Built through buildBackups,
+	// the daemon's own path, because the fix is worth nothing if the manager
+	// it returns has no Store to prune.
+	ctx := context.Background()
+	st := openScalingStore(t)
+	for _, key := range []string{"a", "b", "c"} {
+		if _, err := st.Apply(ctx, store.Mutation{
+			Op: store.OpPut, Kind: store.KindKV, Key: "unreplicated/" + key, Value: []byte(`"kept"`),
+		}); err != nil {
+			t.Fatalf("write %s: %v", key, err)
+		}
+	}
+
+	m, err := buildBackups(ctx, replicationSettings{store: st, dataDir: t.TempDir()},
+		nopResolver{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatalf("buildBackups: %v", err)
+	}
+	if m.configured() {
+		t.Fatal("a node with no backup stanza and no settings record came up configured")
+	}
+	startManager(t, m, nil, sourceNone)
+
+	pollUntil(t, "the change log to be dropped", func() bool { return changeLogIsEmpty(t, st) })
+	// The log is a second copy; the records themselves are the state.
+	if _, err := st.Get(ctx, store.KindKV, "unreplicated/a"); err != nil {
+		t.Errorf("dropping the change log lost a record: %v", err)
+	}
+}
+
+func TestSwapToNilDropsWhatNeverShipped(t *testing.T) {
+	// A destination that was never reachable leaves its backlog in the log.
+	// Removing that destination is the moment nothing will ship it any more,
+	// so the transition to unconfigured starts the same loop a node with no
+	// destination boots into, rather than waiting for a restart.
+	ctx := context.Background()
+	st := openScalingStore(t)
+	m := newBackupManager(st, slog.New(slog.DiscardHandler))
+	startManager(t, m, newFailingBackupService(t, st), sourceFile)
+
+	if _, err := st.Apply(ctx, store.Mutation{
+		Op: store.OpPut, Kind: store.KindKV, Key: "unshipped/marker", Value: []byte(`"pending"`),
+	}); err != nil {
+		t.Fatalf("write the change: %v", err)
+	}
+	if changeLogIsEmpty(t, st) {
+		t.Fatal("a replicator whose sink refuses every write pruned the change log")
+	}
+
+	if err := m.swap(ctx, nil, sourceNone, func() error { return nil }); err != nil {
+		t.Fatalf("swap to nil: %v", err)
+	}
+	pollUntil(t, "the unshipped backlog to be dropped", func() bool { return changeLogIsEmpty(t, st) })
 }
 
 // A compile-time reminder that the manager is the api.Backups the daemon

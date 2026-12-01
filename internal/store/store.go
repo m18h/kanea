@@ -219,8 +219,10 @@ type Store interface {
 	// Changes returns CDC records with Index > since, oldest first, bounded by
 	// limit: the replicator's read path (PRD §15.3).
 	Changes(ctx context.Context, since uint64, limit int) ([]Change, error)
-	// PruneChanges drops CDC records with Index <= upto, once the replicator
-	// has durably shipped them. Without it the change log grows forever.
+	// PruneChanges drops CDC records with Index <= upto, oldest first, once
+	// nothing needs them: the replicator after it has durably shipped them, or
+	// a node that replicates nowhere (PRD v1.128). It works in bounded
+	// transactions, so a cancelled context leaves the oldest part dropped.
 	PruneChanges(ctx context.Context, upto uint64) (int, error)
 	// Close releases the database.
 	Close() error

@@ -69,6 +69,9 @@ type Replicator struct {
 
 	// shipped is the highest index known to be in the sink.
 	shipped atomic.Uint64
+	// needsBase holds segment shipping back until a snapshot has landed
+	// (v1.128): the change log does not reach back to what the sink holds.
+	needsBase atomic.Bool
 	// stats are observable so a dashboard can say when replication last
 	// succeeded, which is the number that matters, and the one an operator
 	// never has until the restore.
@@ -150,6 +153,7 @@ func (r *Replicator) Run(ctx context.Context) {
 		}
 		r.log.Info("replication resuming", "sink", r.archiver.Sink(), "shipped_to", shipped)
 	}
+	r.needsBase.Store(r.logHasHole(ctx))
 
 	// A snapshot on start, so a node that has been up for five minutes already
 	// has a restorable archive. Without it, a fresh install that dies in its
@@ -166,6 +170,11 @@ func (r *Replicator) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			if r.needsBase.Load() {
+				// Nothing to ship that would chain onto the sink; the next
+				// start begins with the snapshot this one never landed.
+				return
+			}
 			// One last ship on the way out. Shutdown is the moment a lost
 			// minute of changes is most avoidable, and the context is already
 			// cancelled, so this runs on a detached one with its own bound.
@@ -177,13 +186,20 @@ func (r *Replicator) Run(ctx context.Context) {
 			return
 
 		case <-segments.C:
-			err := r.ShipOnce(ctx)
+			what, ship := "shipping change segments", r.ShipOnce
+			if r.needsBase.Load() {
+				// Retried here, a minute apart, rather than left to the
+				// six-hour snapshot: until it lands nothing is being shipped.
+				what = "taking the snapshot its change segments need as a base"
+				ship = func(ctx context.Context) error { return r.Snapshot(ctx, "rebase") }
+			}
+			err := ship(ctx)
 			if err != nil && ctx.Err() == nil {
 				r.failures.Add(1)
 				r.log.Error("cannot ship changes", "sink", r.archiver.Sink(), "error", err)
 			}
 			if ctx.Err() == nil {
-				r.report(err, "shipping change segments")
+				r.report(err, what)
 			}
 
 		case <-snapshots.C:
@@ -202,6 +218,28 @@ func (r *Replicator) Run(ctx context.Context) {
 // shutdownShipTimeout bounds the final ship. Long enough for one upload on a
 // slow link, short enough that a dead sink does not hold up a restart.
 const shutdownShipTimeout = 30 * time.Second
+
+// logHasHole reports whether the change log has stopped reaching back to what
+// the sink holds (PRD v1.128). A node with no destination drops its change
+// records, so a destination configured again can hold segments that end before
+// the log begins. A segment shipped from there would not chain onto them, and a
+// restore refuses a chain with a hole in it.
+//
+// The answer errs towards a hole. An index that left no change record (an apply
+// of nothing but no-op deletes) looks the same as a pruned one, and being wrong
+// costs a wait for the startup snapshot that is taken next anyway.
+func (r *Replicator) logHasHole(ctx context.Context) bool {
+	shipped := r.shipped.Load()
+	first, err := r.store.Changes(ctx, 0, 1)
+	if err != nil {
+		return false // the ship that follows reads the same log and says so
+	}
+	if len(first) > 0 {
+		return first[0].Index > shipped+1
+	}
+	index, err := r.store.Index(ctx)
+	return err == nil && index > shipped
+}
 
 // ShipOnce sends everything new, in bounded batches.
 func (r *Replicator) ShipOnce(ctx context.Context) error {
@@ -254,6 +292,9 @@ func (r *Replicator) Snapshot(ctx context.Context, reason string) error {
 	}
 	r.lastSnapshotAt.Store(r.now().UnixNano())
 	r.shipped.Store(max(r.shipped.Load(), manifest.Index))
+	// Everything the log lost is at or below this snapshot's index, so the
+	// segments that follow chain onto it.
+	r.needsBase.Store(false)
 	r.log.Info("wrote a state snapshot",
 		"archive", manifest.ID, "index", manifest.Index, "reason", reason,
 		"sink", r.archiver.Sink())
