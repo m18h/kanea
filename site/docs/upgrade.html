@@ -65,20 +65,43 @@ Run `sudo kanea upgrade` to move to it.</pre>
         <p>
           The command downloads and verifies the release, installs it, takes a backup and
           restarts both daemons. It ends when
-          <a href="concepts.html#term-kanead">kanead</a> answers on the new version:
+          <a href="concepts.html#term-kanead">kanead</a> answers on the new version, and
+          says what happened:
         </p>
-        <pre class="plain">Fetching vX.Y.Z (installed binary is vX.Y.Z)…
-Running version: vX.Y.Z
-Binary version:  vX.Y.Z
+        <pre class="plain">Upgrading this node from vX.Y.Z to vX.Y.Z.
 
+Downloading vX.Y.Z…
+  signature verified
+  installed vX.Y.Z at /usr/local/bin/kanea
 Taking a pre-upgrade backup…
   archive &lt;id&gt; at index &lt;n&gt;
-
 Restarting the edge proxy (kanea-edge)…
+  restarted in 1.2s
 Restarting the control plane (kanead)…
+  answering at vX.Y.Z after 3.4s
 
-Waiting for the control plane…
-kanead is up at vX.Y.Z</pre>
+UPGRADE SUCCEEDED: this node went from vX.Y.Z to vX.Y.Z.
+Running allocs were not touched, and no schema migration ran.
+
+What changed: https://github.com/m18h/kanea/releases/tag/vX.Y.Z
+Each release pins its host components: `sudo kanea install --dry-run` shows
+whether one needs to move, and `sudo kanea doctor` checks the node.</pre>
+        <p>
+          The last block opens with the verdict. When the release changes the state
+          schema, kanead takes a copy of the state before it migrates, and that block
+          names the file and how to go back to it; delete the copy once the upgrade is
+          confirmed good.
+        </p>
+        <p>
+          A run that does not finish exits non-zero and ends with
+          <code>UPGRADE FAILED while &lt;step&gt;</code>, the cause, and what the node is
+          running now, because that differs by step: a failed download changed nothing,
+          a failed backup leaves both daemons on the old version, and a control plane
+          that does not come back leaves the edge serving the routes it last read.
+          kanead answering at a version other than the one installed is a failure too:
+          its unit runs a different binary than the one <code>kanea upgrade</code>
+          replaced.
+        </p>
       </li>
       <li>
         <h3>Check the host components</h3>
@@ -135,7 +158,7 @@ sudo kanea doctor</pre>
           <tr><td><code>--allow-downgrade</code></td><td>Permit a target older than the running kanead. Refused by default, because the Store's schema only moves forward.</td></tr>
           <tr><td><code>--skip-backup</code></td><td>Skip the pre-upgrade backup. A state migration still takes its own local copy.</td></tr>
           <tr><td><code>--timeout</code></td><td>How long to wait for each service. Default <code>2m</code>.</td></tr>
-          <tr><td><code>--dry-run</code></td><td>Print what would run and stop.</td></tr>
+          <tr><td><code>--dry-run</code></td><td>Print what would run and stop. Nothing is downloaded, backed up or restarted.</td></tr>
         </tbody>
       </table>
     </div>

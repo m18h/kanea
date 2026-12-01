@@ -86,9 +86,9 @@ func runUpgrade(args []string) error {
 		return fmt.Errorf("cannot reach kanead: %w", err)
 	}
 	binaryVersion := version
+	source := newReleaseSource(upgradeFrom.upgradeRepo)
 
 	if *check {
-		source := newReleaseSource(upgradeFrom.upgradeRepo)
 		latest, err := source.latest(ctx)
 		if err != nil {
 			return err
@@ -102,9 +102,11 @@ func runUpgrade(args []string) error {
 		return o.Err()
 	}
 
+	// target is the version the daemons are about to restart onto: the release
+	// this fetches, or with --no-fetch the binary that is already installed.
+	target := binaryVersion
 	if !*noFetch {
-		source := newReleaseSource(upgradeFrom.upgradeRepo)
-		target := *pin
+		target = *pin
 		if target == "" {
 			if target, err = source.latest(ctx); err != nil {
 				return err
@@ -123,43 +125,46 @@ func runUpgrade(args []string) error {
 				"Store's schema newer than the binary. Pass --allow-downgrade if you mean it",
 				target, running)
 		}
-		switch {
-		case target == binaryVersion:
-			o.printf("The installed binary is already %s; nothing to download.\n", target)
-		case *dryRun:
-			o.printf("would download and install %s over the %s binary\n", target, binaryVersion)
-		default:
-			asset, err := assetName(target)
-			if err != nil {
-				return err
-			}
-			binPath, err := runningBinaryPath()
-			if err != nil {
-				return err
-			}
-			o.printf("Fetching %s (installed binary is %s)…\n", target, binaryVersion)
-			notes, err := source.selfUpdate(ctx, target, asset, binPath, *requireSig)
-			for _, note := range notes {
-				o.printf("  %s\n", note)
-			}
-			if err != nil {
-				return err
-			}
-			binaryVersion = target
+	}
+
+	// From here on the command has started, and a failure says how far it got.
+	fail := func(step upgradeStep, err error) error {
+		o.println()
+		return upgradeFailed(step, err, installed.Version, target)
+	}
+
+	o.println(upgradeHeadline(installed.Version, target, *dryRun))
+	o.println()
+	switch {
+	case *noFetch:
+		o.printf("Using the binary that is already installed (%s); nothing is downloaded.\n", binaryVersion)
+	case target == binaryVersion:
+		o.printf("The installed binary is already %s; nothing to download.\n", target)
+	case *dryRun:
+		o.printf("would download and install %s over the %s binary\n", target, binaryVersion)
+	default:
+		o.printf("Downloading %s…\n", target)
+		notes, err := fetchRelease(ctx, source, target, *requireSig)
+		for _, note := range notes {
+			o.printf("  %s\n", note)
+		}
+		if err != nil {
+			return fail(stepDownload, err)
 		}
 	}
 
-	o.printf("Running version: %s\n", installed.Version)
-	o.printf("Binary version:  %s\n", binaryVersion)
-	if installed.Version == binaryVersion && !*dryRun {
-		// Not an error: the units may still need restarting after a package
-		// upgrade that replaced the binary in place, and a restart is harmless.
-		o.println("\nThe daemon is already running this version. Restarting anyway is safe;")
-		o.println("stop here if that is not what you meant.")
+	// A dry run changes nothing, and an archive in the bucket is a change.
+	if *dryRun {
+		if !*skipBackup {
+			o.println("would take a pre-upgrade backup")
+		}
+		o.println("would run: systemctl restart kanea-edge")
+		o.println("would run: systemctl restart kanead")
+		return o.Err()
 	}
 
 	if !*skipBackup {
-		o.println("\nTaking a pre-upgrade backup…")
+		o.println("Taking a pre-upgrade backup…")
 		manifest, err := client.CreateBackup(ctx, "pre-upgrade")
 		switch {
 		case err == nil:
@@ -173,52 +178,62 @@ func runUpgrade(args []string) error {
 			o.println("  The schema migration still takes a local copy before it runs,")
 			o.println("  but nothing is leaving this node. See docs/DR_RUNBOOK.md.")
 		default:
-			return fmt.Errorf("pre-upgrade backup failed: %w "+
-				"(re-run with --skip-backup to upgrade anyway)", err)
+			return fail(stepBackup, err)
 		}
 	}
 
-	steps := []struct{ what, unit string }{
-		// The edge first, and on its own: it drains and comes back in seconds,
-		// and it must be current before the control plane starts publishing
-		// route projections a newer format might describe differently.
-		{"edge proxy", "kanea-edge"},
-		// kanead last. It runs the schema migration at startup, and that should
-		// happen when everything else has settled.
-		{"control plane", "kanead"},
+	// The edge first, and on its own: it drains and comes back in seconds,
+	// and it must be current before the control plane starts publishing
+	// route projections a newer format might describe differently.
+	o.println("Restarting the edge proxy (kanea-edge)…")
+	began := time.Now()
+	if err := restartUnit(ctx, "kanea-edge", *timeout); err != nil {
+		return fail(stepEdge, err)
 	}
+	o.printf("  restarted in %s\n", time.Since(began).Round(100*time.Millisecond))
 
-	o.println()
-	for _, step := range steps {
-		if *dryRun {
-			o.printf("would run: systemctl restart %s\n", step.unit)
-			continue
-		}
-		o.printf("Restarting the %s (%s)…\n", step.what, step.unit)
-		if err := restartUnit(ctx, step.unit, *timeout); err != nil {
-			return err
-		}
+	// kanead last. It runs the schema migration at startup, and that should
+	// happen when everything else has settled.
+	o.println("Restarting the control plane (kanead)…")
+	began = time.Now()
+	if err := restartUnit(ctx, "kanead", *timeout); err != nil {
+		return fail(stepKanead, err)
 	}
-	if *dryRun {
-		return o.Err()
-	}
-
 	// Confirmed rather than assumed. "systemctl restart returned 0" and "the
 	// daemon is answering" are different facts, and only the second one means
 	// the upgrade worked.
-	o.println("\nWaiting for the control plane…")
 	health, err := waitForDaemon(ctx, client, *timeout)
 	if err != nil {
-		return fmt.Errorf("%w: check `journalctl -u kanead`; if a schema migration "+
-			"failed, its pre-migration copy is named in the log", err)
+		return fail(stepKanead, err)
 	}
-	o.printf("kanead is up at %s\n", health.Version)
+	o.printf("  answering at %s after %s\n", health.Version, time.Since(began).Round(100*time.Millisecond))
+	if health.Version != target {
+		return fail(stepVersion, fmt.Errorf("kanead answers at %s, not %s", health.Version, target))
+	}
 
+	report := upgradeReport{from: installed.Version, to: health.Version, dataDir: upgradeFrom.dataDir}
+	report.copies, report.copiesErr = migrationCopies(upgradeFrom.dataDir, began)
+	if releaseTag.MatchString(health.Version) {
+		report.notesURL = source.base + "/releases/tag/" + health.Version
+	}
 	o.println()
-	o.println("Running allocs were not touched. If a schema migration ran, its")
-	o.println("pre-migration copy is in the data directory: delete it once this")
-	o.println("upgrade is confirmed good.")
+	for _, line := range report.lines() {
+		o.println(line)
+	}
 	return o.Err()
+}
+
+// fetchRelease downloads, verifies and installs target over this binary.
+func fetchRelease(ctx context.Context, source *releaseSource, target string, requireSig bool) ([]string, error) {
+	asset, err := assetName(target)
+	if err != nil {
+		return nil, err
+	}
+	binPath, err := runningBinaryPath()
+	if err != nil {
+		return nil, err
+	}
+	return source.selfUpdate(ctx, target, asset, binPath, requireSig)
 }
 
 // restartUnit restarts a systemd unit.
