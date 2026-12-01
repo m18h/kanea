@@ -321,7 +321,7 @@ func TestANodeWithNoDestinationKeepsItsChangeLogEmpty(t *testing.T) {
 	st := openScalingStore(t)
 	for _, key := range []string{"a", "b", "c"} {
 		if _, err := st.Apply(ctx, store.Mutation{
-			Op: store.OpPut, Kind: store.KindKV, Key: "unreplicated/" + key, Value: []byte(`"kept"`),
+			Op: store.OpPut, Kind: store.KindKV, Key: "log/" + key, Value: []byte(`"kept"`),
 		}); err != nil {
 			t.Fatalf("write %s: %v", key, err)
 		}
@@ -339,7 +339,7 @@ func TestANodeWithNoDestinationKeepsItsChangeLogEmpty(t *testing.T) {
 
 	pollUntil(t, "the change log to be dropped", func() bool { return changeLogIsEmpty(t, st) })
 	// The log is a second copy; the records themselves are the state.
-	if _, err := st.Get(ctx, store.KindKV, "unreplicated/a"); err != nil {
+	if _, err := st.Get(ctx, store.KindKV, "log/a"); err != nil {
 		t.Errorf("dropping the change log lost a record: %v", err)
 	}
 }
@@ -355,7 +355,7 @@ func TestSwapToNilDropsWhatNeverShipped(t *testing.T) {
 	startManager(t, m, newFailingBackupService(t, st), sourceFile)
 
 	if _, err := st.Apply(ctx, store.Mutation{
-		Op: store.OpPut, Kind: store.KindKV, Key: "unshipped/marker", Value: []byte(`"pending"`),
+		Op: store.OpPut, Kind: store.KindKV, Key: "log/m", Value: []byte(`"pending"`),
 	}); err != nil {
 		t.Fatalf("write the change: %v", err)
 	}
