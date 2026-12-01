@@ -150,7 +150,7 @@ func migrateAtStart(ctx context.Context, st store.Store, dataDir string, log *sl
 	}
 
 	copyPath := filepath.Join(dataDir,
-		fmt.Sprintf("%s.pre-v%d-%s", stateFile, pending.To, time.Now().UTC().Format("20060102T150405Z")))
+		fmt.Sprintf("%s%d-%s", migrationCopyPrefix, pending.To, time.Now().UTC().Format("20060102T150405Z")))
 	// A local file copy, not an archive: it needs no key, no bucket and no
 	// network, and the operator putting it back is a `mv`. The replicator's own
 	// snapshot happens too, when one is configured, but a migration must not
