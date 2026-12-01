@@ -315,7 +315,7 @@ func settingsToReplication(rec settings.BackupSettings, base replicationSettings
 func buildBackups(
 	ctx context.Context, cfg replicationSettings, resolver secretResolver, log *slog.Logger,
 ) (*backupManager, error) {
-	m := newBackupManager(log)
+	m := newBackupManager(cfg.store, log)
 
 	rec, found, err := settings.LoadBackup(ctx, cfg.store)
 	if err != nil {

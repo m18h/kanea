@@ -838,3 +838,129 @@ func TestStatusTimestampsSurviveARestart(t *testing.T) {
 		t.Error("the restarted replicator forgot the cursor")
 	}
 }
+
+// gatedSnapshotter fails until its gate is closed: a destination whose first
+// snapshot cannot be taken yet.
+type gatedSnapshotter struct {
+	Snapshotter
+	open chan struct{}
+}
+
+func (g gatedSnapshotter) Snapshot(ctx context.Context, path string) (uint64, error) {
+	select {
+	case <-g.open:
+		return g.Snapshotter.Snapshot(ctx, path)
+	default:
+		return 0, errors.New("the snapshot cannot be taken yet")
+	}
+}
+
+func TestNoSegmentIsShippedAcrossAHoleInTheChangeLog(t *testing.T) {
+	// PRD v1.128. A node with no destination drops its change records, so a
+	// destination that is removed and configured again holds segments ending
+	// before the log begins. A segment shipped from there does not chain onto
+	// them, and a restore refuses a chain with a hole in it: until a snapshot
+	// lands, shipping nothing is the only thing that keeps the bucket usable.
+	ctx := context.Background()
+	keys := testKeys(t, 43)
+	sink, err := NewFileSink(t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("new sink: %v", err)
+	}
+	src := openStore(t)
+
+	// The destination receives a segment, and is then removed.
+	first := newReplicator(t, src, newStoreArchiver(t, src, sink, keys))
+	put(t, src, store.KindService, "shop/web", "one")
+	if err := first.ShipOnce(ctx); err != nil {
+		t.Fatalf("ship: %v", err)
+	}
+
+	// While nothing replicates, what is written is dropped from the log.
+	put(t, src, store.KindService, "shop/api", "two")
+	dropped := put(t, src, store.KindService, "shop/web", "three")
+	if _, err := src.PruneChanges(ctx, dropped); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	put(t, src, store.KindService, "shop/worker", "four")
+
+	// The same destination again, at a moment its snapshot cannot be taken.
+	gate := gatedSnapshotter{Snapshotter: StoreSnapshotter{Store: src}, open: make(chan struct{})}
+	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	archiver, err := New(Config{
+		Sink: sink, Keys: keys, Snapshotter: gate, WorkDir: t.TempDir(),
+		Now: func() time.Time { at = at.Add(time.Second); return at },
+	})
+	if err != nil {
+		t.Fatalf("new archiver: %v", err)
+	}
+	rep, err := NewReplicator(ReplicatorConfig{
+		Archiver: archiver, Store: src, SegmentInterval: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("new replicator: %v", err)
+	}
+	runCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); rep.Run(runCtx) }()
+	defer func() { stop(); <-done }()
+
+	segmentCount := func() int {
+		segments, err := archiver.Segments(ctx)
+		if err != nil {
+			t.Fatalf("segments: %v", err)
+		}
+		return len(segments)
+	}
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+			if cond() {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", what)
+	}
+
+	// Several segment intervals go by with the snapshot failing.
+	waitFor("the replicator to retry its snapshot", func() bool {
+		return rep.Status().Failures >= 3 || segmentCount() > 1
+	})
+	if got := segmentCount(); got != 1 {
+		t.Fatalf("the destination holds %d segments, want only the one shipped before the hole", got)
+	}
+
+	// The snapshot lands, and shipping resumes from it.
+	close(gate.open)
+	waitFor("the snapshot to land", func() bool {
+		manifests, err := archiver.List(ctx)
+		return err == nil && len(manifests) > 0
+	})
+	last := put(t, src, store.KindService, "shop/cache", "five")
+	// The cursor alone says so: the snapshot is at an index below this change,
+	// and it pruned the old segment, so counting objects would mislead.
+	waitFor("the change after the snapshot to ship", func() bool {
+		return rep.Status().ShippedTo >= last
+	})
+	stop()
+	<-done
+
+	// What the bucket holds now restores, replay included.
+	target := filepath.Join(t.TempDir(), "restored.db")
+	if _, err := archiver.Restore(ctx, RestoreOptions{Target: target}); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	restored, err := store.Open(store.Options{Path: target})
+	if err != nil {
+		t.Fatalf("open restored: %v", err)
+	}
+	defer func() { _ = restored.Close() }()
+	for key, want := range map[string]string{
+		"shop/web": "three", "shop/api": "two", "shop/worker": "four", "shop/cache": "five",
+	} {
+		if value, ok := get(t, restored, store.KindService, key); !ok || value != want {
+			t.Errorf("%s = %q (present=%v), want %q", key, value, ok, want)
+		}
+	}
+}

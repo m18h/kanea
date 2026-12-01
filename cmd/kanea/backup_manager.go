@@ -15,6 +15,7 @@ import (
 
 	"github.com/m18h/kanea/internal/api"
 	"github.com/m18h/kanea/internal/backup"
+	"github.com/m18h/kanea/internal/store"
 )
 
 // Effective sources for the settings view. sourceFile is the backup stanza
@@ -34,17 +35,19 @@ const destinationProbeTimeout = 30 * time.Second
 // "nothing is configured" is ErrNotConfigured from a method rather than a nil
 // interface, and the API maps it to the same 503 it always answered.
 type backupManager struct {
-	mu     sync.Mutex
-	base   context.Context //nolint:containedctx // the parent every replicator run derives from
-	log    *slog.Logger
+	mu   sync.Mutex
+	base context.Context //nolint:containedctx // the parent every replicator run derives from
+	log  *slog.Logger
+	// store is what the manager prunes while nothing replicates (v1.128).
+	store  store.Store
 	svc    *backupService
 	cancel context.CancelFunc
 	done   chan struct{}
 	source string
 }
 
-func newBackupManager(log *slog.Logger) *backupManager {
-	return &backupManager{log: log, source: sourceNone}
+func newBackupManager(st store.Store, log *slog.Logger) *backupManager {
+	return &backupManager{store: st, log: log, source: sourceNone}
 }
 
 // adopt installs a pipeline without probing it: the startup path, where the
@@ -62,7 +65,7 @@ func (m *backupManager) adopt(svc *backupService, source string) {
 func (m *backupManager) run(ctx context.Context) {
 	m.mu.Lock()
 	m.base = ctx
-	if m.svc != nil && m.cancel == nil {
+	if m.cancel == nil {
 		m.launchLocked()
 	}
 	m.mu.Unlock()
@@ -77,15 +80,25 @@ func (m *backupManager) run(ctx context.Context) {
 	}
 }
 
-// launchLocked starts the current pipeline's replicator. Callers hold mu.
+// launchLocked starts the current pipeline: the replicator, or with no
+// destination the loop that drops the change records nothing will ever ship
+// (v1.128). Both run under the same cancel/done pair, so stopLocked ends
+// whichever it is before the next one looks at the change log. Callers hold mu.
 func (m *backupManager) launchLocked() {
+	svc := m.svc
+	if svc == nil && m.store == nil {
+		return
+	}
 	ctx, cancel := context.WithCancel(m.base)
 	m.cancel = cancel
 	done := make(chan struct{})
 	m.done = done
-	svc := m.svc
 	go func() {
 		defer close(done)
+		if svc == nil {
+			backup.DiscardUnreplicated(ctx, m.store, backup.DefaultSegmentInterval, m.log)
+			return
+		}
 		svc.replicator.Run(ctx)
 	}()
 }
@@ -127,13 +140,13 @@ func (m *backupManager) swap(
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopLocked()
-	if svc == nil {
-		m.log.Info("state replication stopped", "source", source)
-		return nil
-	}
 	m.svc, m.source = svc, source
 	if m.base != nil {
 		m.launchLocked()
+	}
+	if svc == nil {
+		m.log.Info("state replication stopped", "source", source)
+		return nil
 	}
 	m.log.Info("state replication swapped", "sink", svc.archiver.Sink(), "source", source)
 	return nil

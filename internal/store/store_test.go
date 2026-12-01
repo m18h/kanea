@@ -504,6 +504,153 @@ func TestPruneChanges(t *testing.T) {
 	}
 }
 
+// megabyte is a JSON string value of one mebibyte: the tests below need
+// databases large enough to cross bounds that are measured in bytes.
+func megabyte() []byte { return []byte(`"` + strings.Repeat("x", 1<<20) + `"`) }
+
+func TestPruneChangesCrossesItsBatchBound(t *testing.T) {
+	// PRD v1.128: a prune works in bounded transactions, because one
+	// transaction over a backlog is the backlog in memory. What has to survive
+	// the batching is the contract: everything at or below upto goes, however
+	// many transactions that takes, and nothing above it does.
+	ctx := context.Background()
+	s := newStore(t)
+
+	const applies = 40 // more change log than one 32 MiB batch holds
+	value := megabyte()
+	for i := range applies {
+		if _, err := s.Apply(ctx, store.Mutation{
+			Op: store.OpPut, Kind: store.KindKV, Key: fmt.Sprintf("big/%02d", i), Value: value,
+		}); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	}
+
+	pruned, err := s.PruneChanges(ctx, applies-1)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if pruned != applies-1 {
+		t.Fatalf("pruned = %d, want %d", pruned, applies-1)
+	}
+	changes, err := s.Changes(ctx, 0, store.MaxListLimit)
+	if err != nil {
+		t.Fatalf("changes: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Index != applies {
+		t.Fatalf("%d changes remain, want only index %d", len(changes), applies)
+	}
+}
+
+func TestOpenCompactsAFileThatIsMostlyFreePages(t *testing.T) {
+	// PRD v1.128. bbolt never gives a page back to the filesystem and rewrites
+	// its list of free pages on every commit, so a file that has shed a backlog
+	// stays its old size and taxes every later write. Open is the one moment
+	// the file has a single user, and it replaces such a file with a compacted
+	// copy: smaller, and the same state at the same index.
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := store.Open(store.Options{Path: path})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	const bulk = 80
+	value := megabyte()
+	deletes := make([]store.Mutation, 0, bulk)
+	for i := range bulk {
+		key := fmt.Sprintf("big/%02d", i)
+		if _, err := s.Apply(ctx, store.Mutation{Op: store.OpPut, Kind: store.KindKV, Key: key, Value: value}); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		deletes = append(deletes, store.Mutation{Op: store.OpDelete, Kind: store.KindKV, Key: key})
+	}
+	put(t, s, store.KindService, "shop/web", service{Name: "web", Replicas: 3})
+	index, err := s.Apply(ctx, deletes...)
+	if err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := s.PruneChanges(ctx, index); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+
+	reopened, err := store.Open(store.Options{Path: path})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer reopened.Close()
+
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if after.Size() > before.Size()/8 {
+		t.Errorf("the file is %d bytes after reopening, was %d: it was not compacted", after.Size(), before.Size())
+	}
+	if after.Mode().Perm() != 0o600 {
+		t.Errorf("the compacted file has mode %04o, want 0600: it holds the secrets bucket", after.Mode().Perm())
+	}
+	if _, err := os.Stat(path + ".compacting"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the staging copy is still there: %v", err)
+	}
+
+	got, _, err := store.GetValue[service](ctx, reopened, store.KindService, "shop/web")
+	if err != nil || got.Replicas != 3 {
+		t.Errorf("shop/web after compaction = %+v, %v", got, err)
+	}
+	if _, err := reopened.Get(ctx, store.KindKV, "big/00"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a deleted record came back with the compaction: %v", err)
+	}
+	if idx, err := reopened.Index(ctx); err != nil || idx != index {
+		t.Errorf("index after compaction = %d, %v; want %d", idx, err, index)
+	}
+	// And it is a database, not a copy of one: the next write lands on it.
+	if next := put(t, reopened, store.KindService, "shop/api", service{Name: "api"}); next != index+1 {
+		t.Errorf("the first write after compaction got index %d, want %d", next, index+1)
+	}
+}
+
+func TestPruneChangesWithNothingToDropWritesNothing(t *testing.T) {
+	// A node with no backup destination prunes every minute, and on a quiet
+	// node there is nothing to drop. An empty bbolt write transaction still
+	// commits a meta page, so "nothing to do" has to be decided without one.
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "state.db")
+	s, err := store.Open(store.Options{Path: path})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer s.Close()
+
+	index := put(t, s, store.KindEvent, "e0", service{Name: "e"})
+	if _, err := s.PruneChanges(ctx, index); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the database file: %v", err)
+	}
+
+	pruned, err := s.PruneChanges(ctx, index)
+	if err != nil || pruned != 0 {
+		t.Fatalf("second prune = %d, %v; want 0, nil", pruned, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the database file: %v", err)
+	}
+	if string(before) != string(after) {
+		t.Error("a prune with nothing to drop rewrote the database file")
+	}
+}
+
 func TestReopenPreservesStateAndIndex(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -647,6 +794,61 @@ func TestCompactProducesAReadableCopy(t *testing.T) {
 	}
 	if idx, err := copied.Index(ctx); err != nil || idx != 50 {
 		t.Errorf("compacted index = %d, %v; want 50", idx, err)
+	}
+}
+
+func TestCompactCopiesMoreThanOneTransactionHolds(t *testing.T) {
+	// PRD v1.128: the copy commits every 16 MiB instead of once, because one
+	// transaction for the whole database is the whole database in memory. This
+	// one is larger than that bound, so its copy is several transactions, and
+	// has to be complete all the same.
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := store.Open(store.Options{Path: filepath.Join(dir, "state.db")})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	const records = 16
+	value := []byte(`"` + strings.Repeat("x", 1<<20) + `"`)
+	for i := range records {
+		if _, err := s.Apply(ctx, store.Mutation{
+			Op: store.OpPut, Kind: store.KindKV, Key: fmt.Sprintf("big/%02d", i), Value: value,
+		}); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+	}
+	dst := filepath.Join(dir, "compacted.db")
+	if err := store.Compact(ctx, s, dst); err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	copied, err := store.Open(store.Options{Path: dst})
+	if err != nil {
+		t.Fatalf("open compacted: %v", err)
+	}
+	defer copied.Close()
+
+	for i := range records {
+		key := fmt.Sprintf("big/%02d", i)
+		rec, err := copied.Get(ctx, store.KindKV, key)
+		if err != nil {
+			t.Fatalf("get %s from the copy: %v", key, err)
+		}
+		if len(rec.Value) != len(value) {
+			t.Errorf("%s is %d bytes in the copy, want %d", key, len(rec.Value), len(value))
+		}
+	}
+	if idx, err := copied.Index(ctx); err != nil || idx != records {
+		t.Errorf("compacted index = %d, %v; want %d", idx, err, records)
+	}
+	// The change log is copied with the records it describes: a snapshot taken
+	// between two ships must not lose what the first one has not sent.
+	changes, err := copied.Changes(ctx, 0, store.MaxListLimit)
+	if err != nil || len(changes) != records {
+		t.Errorf("the copy holds %d changes, %v; want %d", len(changes), err, records)
 	}
 }
 
