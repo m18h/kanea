@@ -10,3 +10,10 @@
 # cover the commit that introduced them.
 9dde3e4df354ffe86ba4f5487727c9f4cd23fa86:internal/acme/dns01_test.go:generic-api-key:17
 9dde3e4df354ffe86ba4f5487727c9f4cd23fa86:internal/acme/dns01_test.go:generic-api-key:230
+
+# Two Store record keys in the backup manager's tests, "unreplicated/" and
+# "unshipped/marker": names of test records in the kv bucket, flagged because
+# they follow the word Key in a struct literal. Never credentials. The commit
+# after 5d3b3c5 renamed them to short keys the rule does not read as one.
+5d3b3c50c82fd1e5df6ed8cfbdcbd746d244d1bd:cmd/kanea/backup_manager_test.go:generic-api-key:324
+5d3b3c50c82fd1e5df6ed8cfbdcbd746d244d1bd:cmd/kanea/backup_manager_test.go:generic-api-key:358
