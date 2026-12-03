@@ -19,9 +19,11 @@ import (
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/oci"
 	"github.com/containerd/errdefs"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 	"github.com/containerd/typeurl/v2"
 
 	apievents "github.com/containerd/containerd/api/events"
+	tasksapi "github.com/containerd/containerd/api/services/tasks/v1"
 )
 
 // Config configures the containerd driver.
@@ -158,7 +160,25 @@ func (d *containerdDriver) Create(ctx context.Context, spec AllocSpec) error {
 	if err != nil {
 		return err
 	}
-	if _, err := container.NewTask(ctx, d.io(spec)); err != nil {
+	_, err = container.NewTask(ctx, d.io(spec))
+	if errdefs.IsAlreadyExists(err) {
+		// This call holds the only container of this id: newContainer made it a
+		// moment ago and would have failed had there been another. So a task
+		// that already exists belongs to a container that is gone, which is
+		// what a remove interrupted half way leaves behind (deleteStrandedTask),
+		// and nothing else will ever clear it: containerd deletes a task only
+		// through its container, and until now there was none to go through.
+		// Once, not in a loop: a second refusal is a different problem and is
+		// reported as one (PRD §5.2.4, v1.129).
+		if cleared := d.deleteStrandedTask(ctx, spec.ID); cleared != nil {
+			err = errors.Join(err, cleared)
+		} else {
+			d.log.Warn("a task was already on record for a new container; deleted it and creating again",
+				"alloc", spec.ID)
+			_, err = container.NewTask(ctx, d.io(spec))
+		}
+	}
+	if err != nil {
 		// Roll back: a container with no task is invisible to Status and would
 		// leak its snapshot.
 		return errors.Join(
@@ -520,15 +540,52 @@ func (d *containerdDriver) Remove(ctx context.Context, project, id string) error
 		}
 		return fmt.Errorf("load %s: %w", id, err)
 	}
-	if task, err := container.Task(ctx, nil); err == nil {
-		if _, err := task.Delete(ctx, containerd.WithProcessKill); err != nil && !errdefs.IsNotFound(err) {
+	task, err := container.Task(ctx, nil)
+	if err == nil {
+		_, err = task.Delete(ctx, containerd.WithProcessKill)
+		if err != nil && !errdefs.IsNotFound(err) {
 			return fmt.Errorf("delete task %s: %w", id, err)
 		}
 	} else if !errdefs.IsNotFound(err) {
 		return fmt.Errorf("task of %s: %w", id, err)
 	}
+	if err != nil {
+		// A lookup that finds no task does not mean containerd holds none
+		// (deleteStrandedTask). Ask before the container goes, because the
+		// container is the only way to reach it.
+		if err := d.deleteStrandedTask(ctx, id); err != nil {
+			return err
+		}
+	}
 	if err := container.Delete(ctx, containerd.WithSnapshotCleanup); err != nil && !errdefs.IsNotFound(err) {
 		return fmt.Errorf("delete container %s: %w", id, err)
+	}
+	return nil
+}
+
+// deleteStrandedTask deletes the task containerd holds for a container when
+// the client's own lookup says there is none (PRD §5.2.4, v1.129).
+//
+// containerd deletes a task in steps: the shim deletes it, the shim is shut
+// down, the runtime forgets it. A delete interrupted after the first step (a
+// cancelled request is enough, and a node out of memory cancels plenty) leaves
+// a live shim that containerd still has on record and that no longer has a
+// task. The client's Task() asks that shim for the task's state, is told
+// there is none, and reports "no task", so Remove used to delete the container
+// and return. From then on every Create under the id was refused with "task
+// already exists", by a record nothing could reach.
+//
+// The service call finishes those steps. It is a not-found when there is
+// nothing to finish, and also when it has just finished them, since the shim
+// has no exit status left to return; both are success here. The container has
+// to exist when this runs: the service looks it up first.
+//
+// It does not kill. A task that is still running is refused by its shim, and
+// the caller reports that.
+func (d *containerdDriver) deleteStrandedTask(ctx context.Context, id string) error {
+	_, err := d.client.TaskService().Delete(ctx, &tasksapi.DeleteTaskRequest{ContainerID: id})
+	if err = errgrpc.ToNative(err); err != nil && !errdefs.IsNotFound(err) {
+		return fmt.Errorf("delete the task left behind for %s: %w", id, err)
 	}
 	return nil
 }

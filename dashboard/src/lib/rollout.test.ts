@@ -81,6 +81,19 @@ describe('rolloutStatus', () => {
     expect(r.deploying).toBe(false)
   })
 
+  it('an alloc down at the old hash is a rollout that is failing, NOT one in flight', () => {
+    // v1.129: the replacement cannot be created, so the record keeps the old
+    // hash and sits in backoff. Calling that "deploying" locked restart, scale,
+    // stop and remove on a service that had been down for three days.
+    expect(rolloutStatus(svc(1, HASH), [alloc('backoff', OLD)]).deploying).toBe(false)
+    expect(rolloutStatus(svc(1, HASH), [alloc('failed', OLD)]).deploying).toBe(false)
+
+    // One alloc still being replaced keeps the rollout a rollout.
+    const mixed = rolloutStatus(svc(2, HASH), [alloc('backoff', OLD), alloc('running', OLD)])
+    expect(mixed.deploying).toBe(true)
+    expect(mixed.updated).toBe(0)
+  })
+
   it('no served hash (older daemon) never reports deploying', () => {
     const r = rolloutStatus(svc(2), [alloc('running', OLD), alloc('pending', OLD)])
     expect(r.deploying).toBe(false)

@@ -1,7 +1,7 @@
 import type { Alloc, Service } from './api'
 
 export interface RolloutStatus {
-  /** deploying is true while any alloc still runs a different spec. */
+  /** deploying is true while an alloc is being replaced or its successor is starting. */
   deploying: boolean
   /** updated counts allocs running at the desired hash. */
   updated: number
@@ -27,8 +27,20 @@ export function rolloutStatus(desired: Service, allocs: Alloc[]): RolloutStatus 
     return { deploying: false, updated: allocs.length, total }
   }
 
-  const stale = allocs.filter(
-    (a) => a.spec_hash !== undefined && a.spec_hash !== '' && a.spec_hash !== hash,
+  // An alloc at an old hash that is 'backoff' or 'failed' is not being
+  // replaced: its replacement is failing to start, on every pass, and the
+  // record keeps the old hash because nothing took its place. Counting that
+  // as a rollout showed "rolling out · 0/1" and locked every lifecycle button
+  // for five minutes on each visit to a service that had been down for days
+  // (v1.129) - the stale-hash twin of the crash loop below, and left out for
+  // the same reason.
+  const replacing = allocs.filter(
+    (a) =>
+      a.spec_hash !== undefined &&
+      a.spec_hash !== '' &&
+      a.spec_hash !== hash &&
+      a.state !== 'backoff' &&
+      a.state !== 'failed',
   )
   const updatedRunning = allocs.filter(
     (a) =>
@@ -48,6 +60,6 @@ export function rolloutStatus(desired: Service, allocs: Alloc[]): RolloutStatus 
     (a) => (a.state === 'pending' || a.state === 'init') && a.spec_hash === hash,
   )
 
-  const deploying = stale.length > 0 || pendingNew.length > 0
+  const deploying = replacing.length > 0 || pendingNew.length > 0
   return { deploying, updated: Math.min(updatedRunning.length, total), total }
 }
