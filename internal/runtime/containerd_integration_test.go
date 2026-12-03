@@ -5,7 +5,12 @@
 // VM:
 //
 //	GOOS=linux GOARCH=arm64 go test -c -tags integration -o runtime.test ./internal/runtime
-//	orb -m kanea-spike sudo ./runtime.test -test.v
+//	orb -m kanea-spike sudo env \
+//	    KANEA_TEST_CONTAINERD_SOCKET=/run/containerd/containerd.sock \
+//	    KANEA_TEST_CONTAINERD_STATE=/run/containerd ./runtime.test -test.v
+//
+// The two variables name a containerd other than the one Kanea installs, which
+// is what that VM has.
 //
 // What is asserted here is exactly what unit tests cannot reach: that the
 // hardening and limits in the OCI spec survive into a running container, and
@@ -28,9 +33,13 @@ const (
 	testImage   = "docker.io/library/busybox:1.37"
 )
 
+// The daemon under test is the one Kanea installs unless the environment names
+// another: KANEA_TEST_CONTAINERD_SOCKET is its socket, and
+// KANEA_TEST_CONTAINERD_STATE its state directory, which only the tests that
+// reach past containerd to a shim need.
 func newDriver(t *testing.T) Driver {
 	t.Helper()
-	d, err := New(Config{})
+	d, err := New(Config{Socket: os.Getenv("KANEA_TEST_CONTAINERD_SOCKET")})
 	if err != nil {
 		t.Skipf("containerd unavailable: %v", err)
 	}
@@ -65,7 +74,7 @@ func mustPull(t *testing.T, d Driver) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	if _, err := d.EnsureImage(ctx, testProject, testImage); err != nil {
+	if _, err := d.EnsureImage(ctx, ImageRef{Project: testProject, Ref: testImage}); err != nil {
 		t.Fatalf("pull %s: %v", testImage, err)
 	}
 }
@@ -392,7 +401,7 @@ func TestIntegrationEnsureImageIsIdempotentAndReturnsADigest(t *testing.T) {
 	ctx := context.Background()
 	d := newDriver(t)
 
-	digest, err := d.EnsureImage(ctx, testProject, testImage)
+	digest, err := d.EnsureImage(ctx, ImageRef{Project: testProject, Ref: testImage})
 	if err != nil {
 		t.Fatalf("first pull: %v", err)
 	}
@@ -400,7 +409,7 @@ func TestIntegrationEnsureImageIsIdempotentAndReturnsADigest(t *testing.T) {
 		t.Errorf("digest = %q, want a sha256 reference for deploy pinning", digest)
 	}
 
-	again, err := d.EnsureImage(ctx, testProject, testImage)
+	again, err := d.EnsureImage(ctx, ImageRef{Project: testProject, Ref: testImage})
 	if err != nil {
 		t.Fatalf("second pull: %v", err)
 	}
