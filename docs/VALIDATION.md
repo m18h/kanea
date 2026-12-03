@@ -28,7 +28,7 @@ indistinguishable from one nobody checked.
 | A debug session joins a running task with no shell, sees what it sees, and leaves nothing behind | §16.2 (v1.120) | **pending**; against that same service: `kanea debug --image busybox:1.36 <svc> -- ps` lists the task's process as PID 1; `-- ls /proc/1/root` lists the task's root filesystem; `-- cat /proc/1/root/run/kanea/secrets/<alloc>/<scope>/<name>` prints the secret; `-- id -u` prints `65532`; `--user 0 -- ls /proc/1/root` is refused by the kernel; after each, `ctr -n kanea-<project> containers ls` shows no `.debug.` container; start an interactive session, `systemctl restart kanead`, and the next reconcile pass removes the container it left |
 | The deploy events report a real rollout, a notification names its node, and a restart of kanead announces nothing | §11 (v1.124, v1.125) | **pending**; on a node with a notification channel on `deploy.*` and `service.*`: `kanea apply` a new image and the channel shows `deploy.started` (`image a → b, applied by ...`) and then `deploy.succeeded` only after `kanea ps` shows every alloc on the new image; apply an image that exits at once and `deploy.failed` arrives when the restart budget is spent, with `service.crashed` messages counting `restart N of M` before it; every message reads `on <hostname>`; `systemctl restart kanead` sends no `deploy.*` event |
 | A service that stays short is announced as degraded, with why, and as recovered once it holds | §11 (v1.126) | **pending**; on the same node: deploy a one-alloc service whose command exits non-zero after it has run once (so the rollout itself succeeds), and after the restart budget is spent and a minute has passed the channel shows one `service.degraded` reading `0 of 1 allocs ready ...; alloc 0 gave up after N restarts: ...`; `kanea restart` it with a working command and `service.recovered` arrives a minute after it is running, with how long it was short; a service with an `init` step that exits 1 says `init "<name>" (1 of 1) exited with code 1, before its task could start`; `systemctl restart kanead` while a service is degraded sends no second `service.degraded`; a reboot of the node sends neither event for services that come back |
-| A node with no destination keeps its change log empty, its `state.db` shrinks at the next start, and a snapshot of a large one fits in the control plane's memory | §5.2.3, §15.3 (v1.128) | **pending**; on a node whose `state.db` grew with no destination configured: upgrade, and `journalctl -u kanead` shows `dropped change records nothing will ship` with a count while `systemctl show kanead -p MemoryPeak` stays in the hundreds of MiB; `systemctl restart kanead`, and the journal shows `compacted the state database` and `ls -la` shows `state.db` at megabytes, with `kanea ps` unchanged; then set a destination: `wrote a state snapshot` follows and no `kanea-snapshot-*` file is left in the data directory |
+| A node with no destination keeps its change log empty, its `state.db` shrinks at the next start, and a snapshot of a large one fits in the control plane's memory | §5.2.3, §15.3 (v1.128) | [§14](#14-the-change-log-on-a-node-with-no-destination-v1128): the drop and the shrink **confirmed 2026-12-01**; the snapshot of a large file **pending**, on a node whose `state.db` is still large when a destination is set: `wrote a state snapshot` follows, `Anonymous` in `/proc/$(pidof kanead)/smaps_rollup` stays in the hundreds of MiB while it is written, and no `kanea-snapshot-*` file is left in the data directory |
 
 ---
 
@@ -827,3 +827,56 @@ sudo kanea upgrade --require-signature --check     # and the upgrade path agrees
 | ① :80 binds with no `CAP_NET_BIND_SERVICE` in the bounding set | | | |
 | ② a restricted postgres runs with `CapEff` all zero | | | |
 | ③ `KANEA_REQUIRE_SIGNATURE=1` verifies for real with cosign present | | | |
+
+## 14. The change log on a node with no destination (v1.128)
+
+The tests build a change log of a few hundred thousand records and prove the
+batching, the compaction at open and the refusal to ship a log with a hole in
+it. What they cannot reach is the size that caused the incident this amendment
+answers:
+
+> **does a `state.db` of tens of gigabytes, on the node that grew it, come back
+> down without the control plane being killed on the way?**
+
+Run on 1 Dec 2026 on the owner's node (Debian 13, kernel 6.12, 23 GB of RAM, no
+swap; 58 allocs, 56 services, 18 projects), which had never had a destination
+until two days earlier and no longer had one. `state.db` was **19,498,696,704
+bytes**. `sudo kanea upgrade --version v0.44.2`, with an offline copy of the
+file taken first, since nothing else held the state.
+
+| Check | Result |
+|---|---|
+| The log nothing will ship is dropped | `dropped change records nothing will ship`, **13,886,009 records in 8m40s**; kanead read 18.3 GB and wrote 5.6 GB doing it |
+| The drop fits in memory | `Anonymous` in `smaps_rollup` peaked at **~514 MB**; no OOM kill |
+| The file shrinks at the next start | `compacted the state database`, `was_bytes=19498696704 free_bytes=19459203072`; `state.db` is **1,048,576 bytes** |
+| The compaction fits in memory | `Anonymous` rose by ~320 MB as that start began and settled at ~30 MB |
+| Nothing was lost | 58 allocs, 56 services, 18 projects, 24 certificates and 15 secrets before and after |
+| It stays that way | 3 Dec 2026, 35 hours on: `state.db` still 1,048,576 bytes, `NRestarts=0`, `MemoryPeak` 334,655,488, no OOM kill in the journal |
+
+**The check this row used to name was wrong, and the run is how that was
+found.** It said `systemctl show kanead -p MemoryPeak` would stay in the
+hundreds of MiB. It reached **11.5 GB** during the drop, on a run that went
+well: the cgroup's memory counter includes the pages of the mapped database
+file kanead has touched, and reading 18 GB of change records touches most of
+them. Those pages are reclaimable and were reclaimed; they are not what an OOM
+kill is made of. The number that says whether the batching works is the
+process's own anonymous memory:
+
+```bash
+grep Anonymous /proc/$(pidof kanead)/smaps_rollup
+```
+
+`MemoryPeak` is still the right thing to read afterwards, on a node in steady
+state, which is what the last row of the table does.
+
+### What is still assumed
+
+- **The snapshot of a large file.** By the time a destination could have been
+  set the file was one megabyte, so the bounded-transaction copy in
+  `store.Compact` has only been exercised at size by the compaction at open,
+  which shares it, and never by the snapshot path itself. The row above keeps
+  that part pending.
+- **A node with a destination.** The log there is pruned by the replicator, as
+  it always was. This run says nothing about it.
+- **A compaction with less free disk than the file needs.** The node had several
+  times the file's size free. The refusal path is unit-tested only.
