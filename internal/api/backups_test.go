@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -76,6 +77,63 @@ func TestBackupRoutesAre503WithoutADestination(t *testing.T) {
 	}
 	if status, _ := h.raw(t, http.MethodPost, api.PathBackups); status != http.StatusServiceUnavailable {
 		t.Errorf("create = %d, want 503", status)
+	}
+}
+
+// unconfiguredBackups is the daemon's manager on a node that replicates
+// nowhere: wired, and answering ErrNotConfigured from every method.
+type unconfiguredBackups struct{}
+
+func (unconfiguredBackups) List(context.Context) ([]backup.Manifest, error) {
+	return nil, backup.ErrNotConfigured
+}
+
+func (unconfiguredBackups) Create(context.Context, string) (backup.Manifest, error) {
+	// Wrapped, as a caller further down might: the body must still be the
+	// sentinel's text and nothing that travelled with it.
+	return backup.Manifest{}, fmt.Errorf("snapshot under /var/lib/kanea: %w", backup.ErrNotConfigured)
+}
+
+func (unconfiguredBackups) Verify(context.Context, string) error { return backup.ErrNotConfigured }
+
+func (unconfiguredBackups) Stage(context.Context, string, bool, string) (backup.Manifest, error) {
+	return backup.Manifest{}, backup.ErrNotConfigured
+}
+
+func (unconfiguredBackups) Status() backup.Status { return backup.Status{} }
+
+func TestNoDestinationIsAnAnswerNotAFailure(t *testing.T) {
+	// A node with no destination is a supported configuration, and the
+	// dashboard asks about it on every visit to the Backups page. It used to
+	// get a correlation id for a body and an ERROR line in the daemon's log
+	// each time. The status stays 503: that is what the callers key on.
+	logs := &syncBuffer{}
+	h := newHarness(t, func(cfg *api.ServerConfig) {
+		cfg.Backups = unconfiguredBackups{}
+		cfg.Logger = newTestLogger(logs)
+	})
+
+	routes := []struct{ method, path string }{
+		{http.MethodGet, api.PathBackups},
+		{http.MethodPost, api.PathBackups},
+		{http.MethodGet, api.PathBackups + "/20260808T120000Z/verify"},
+		{http.MethodPost, api.PathBackups + "/restore"},
+	}
+	for _, route := range routes {
+		status, body := h.raw(t, route.method, route.path)
+		if status != http.StatusServiceUnavailable {
+			t.Errorf("%s %s = %d, want 503", route.method, route.path, status)
+		}
+		if !strings.Contains(body, "no destination is configured") {
+			t.Errorf("%s %s does not say what is missing: %s", route.method, route.path, body)
+		}
+		if strings.Contains(body, "internal error") || strings.Contains(body, "/var/lib/kanea") {
+			t.Errorf("%s %s answered as a failure, or with more than the sentinel: %s",
+				route.method, route.path, body)
+		}
+	}
+	if out := logs.String(); strings.Contains(out, "level=ERROR") {
+		t.Errorf("an unconfigured destination was logged as an error:\n%s", out)
 	}
 }
 
