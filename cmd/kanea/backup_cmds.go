@@ -44,12 +44,12 @@ var errNoDestination = errors.New(
 
 // backupErr turns the daemon's "no destination" answer into a sentence.
 //
-// The daemon answers every backup route with a 503 when nothing is configured,
-// and a 5xx body is a correlation id by design (K-34), so these commands used
-// to print "internal error (ref ...)" for a supported configuration and send
-// the operator to the journal for a line that says to add a stanza. The status
-// is the signal, as it already is for `kanea upgrade` and the dashboard: these
-// routes answer 503 for nothing else.
+// The daemon answers every backup route with a 503 when nothing is configured.
+// Its body used to be a correlation id, as every 5xx body is (K-34), so these
+// commands printed "internal error (ref ...)" for a supported configuration; a
+// newer daemon sends its own sentence, which names an API route. Either way
+// the status is the signal, as it already is for `kanea upgrade` and the
+// dashboard: these routes answer 503 for nothing else an operator can act on.
 func backupErr(err error) error {
 	if isNotConfigured(err) {
 		return errNoDestination

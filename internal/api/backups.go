@@ -74,7 +74,7 @@ func (s *Server) handleListBackups(w http.ResponseWriter, r *http.Request) {
 		// The manager form of "no destination" (v1.46): the subsystem exists
 		// (it can be configured at runtime now) but nothing is behind it,
 		// which is the same 503 an absent one always answered.
-		writeError(w, http.StatusServiceUnavailable, err)
+		writeNoDestination(w)
 		return
 	}
 	if err != nil {
@@ -114,12 +114,12 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	manifest, err := s.backups.Create(ctx, req.Reason)
+	if errors.Is(err, backup.ErrNotConfigured) {
+		writeNoDestination(w)
+		return
+	}
 	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, backup.ErrNotConfigured) {
-			status = http.StatusServiceUnavailable
-		}
-		writeError(w, status, err)
+		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	auditTarget(r, manifest.ID)
@@ -141,7 +141,8 @@ func (s *Server) handleVerifyBackup(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusInternalServerError
 		switch {
 		case errors.Is(err, backup.ErrNotConfigured):
-			status = http.StatusServiceUnavailable
+			writeNoDestination(w)
+			return
 		case errors.Is(err, backup.ErrNotFound), errors.Is(err, backup.ErrNoArchives):
 			status = http.StatusNotFound
 		case errors.Is(err, backup.ErrCorrupt):
@@ -185,7 +186,8 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusInternalServerError
 		switch {
 		case errors.Is(err, backup.ErrNotConfigured):
-			status = http.StatusServiceUnavailable
+			writeNoDestination(w)
+			return
 		case errors.Is(err, backup.ErrNotFound), errors.Is(err, backup.ErrNoArchives):
 			status = http.StatusNotFound
 		case errors.Is(err, backup.ErrCorrupt), errors.Is(err, backup.ErrKey):
@@ -210,6 +212,26 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 				"restart kanead to apply it. The current state will be moved aside, not deleted.",
 			manifest.ID, manifest.Index, manifest.CreatedAt.Format(time.RFC3339)),
 	})
+}
+
+// writeNoDestination answers a backup route on a node that replicates nowhere.
+//
+// Still a 503, because the dashboard and the CLI key on that status, but not
+// through writeError's 5xx half. That half is for failures: it logs each one
+// at ERROR under a correlation id and answers with the id. A node with no
+// destination is a supported configuration, and the dashboard's Backups page
+// asks on every load, so each visit used to write an ERROR line that said
+// nothing was wrong. This is the 501 exemption's reasoning under the status
+// the callers already depend on.
+//
+// The body is the sentinel's own text, never the error that carried it, so
+// nothing a caller wrapped around it can travel with it (K-34).
+//
+// errNoBackups stays on the error path on purpose: it means the daemon was
+// built with no backup manager at all, which since v1.46 is a wiring bug and
+// should be loud.
+func writeNoDestination(w http.ResponseWriter) {
+	writeJSON(w, http.StatusServiceUnavailable, Error{Error: backup.ErrNotConfigured.Error()})
 }
 
 var errNoBackups = errors.New(
