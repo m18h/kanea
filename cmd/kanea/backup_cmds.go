@@ -36,6 +36,27 @@ func runBackup(args []string) error {
 	}
 }
 
+// errNoDestination is what the daemon-side backup commands say on a node that
+// replicates nowhere.
+var errNoDestination = errors.New(
+	"no backup destination is configured on this daemon: add a backup stanza to " +
+		"/etc/kanea/kanea.hcl and restart kanead, or set one under Settings > Backup in the dashboard")
+
+// backupErr turns the daemon's "no destination" answer into a sentence.
+//
+// The daemon answers every backup route with a 503 when nothing is configured,
+// and a 5xx body is a correlation id by design (K-34), so these commands used
+// to print "internal error (ref ...)" for a supported configuration and send
+// the operator to the journal for a line that says to add a stanza. The status
+// is the signal, as it already is for `kanea upgrade` and the dashboard: these
+// routes answer 503 for nothing else.
+func backupErr(err error) error {
+	if isNotConfigured(err) {
+		return errNoDestination
+	}
+	return err
+}
+
 func runBackupCreate(args []string) error {
 	fs := flag.NewFlagSet("backup create", flag.ContinueOnError)
 	ep := endpointFlags(fs)
@@ -50,7 +71,7 @@ func runBackupCreate(args []string) error {
 	}
 	manifest, err := client.CreateBackup(context.Background(), *reason)
 	if err != nil {
-		return err
+		return backupErr(err)
 	}
 
 	o := newOut()
@@ -75,7 +96,7 @@ func runBackupList(args []string) error {
 	}
 	resp, err := client.Backups(context.Background())
 	if err != nil {
-		return err
+		return backupErr(err)
 	}
 
 	o := newOut()
@@ -128,7 +149,7 @@ func runBackupVerify(args []string) error {
 		return err
 	}
 	if err := client.VerifyBackup(context.Background(), fs.Arg(0)); err != nil {
-		return err
+		return backupErr(err)
 	}
 	o := newOut()
 	o.printf("archive %s is intact (every part matches its manifest hash)\n", fs.Arg(0))
@@ -184,7 +205,7 @@ func stageRestore(ep *endpoint, archive string, skipReplay bool) error {
 	}
 	resp, err := client.StageRestore(context.Background(), archive, skipReplay)
 	if err != nil {
-		return err
+		return backupErr(err)
 	}
 	o := newOut()
 	o.println(resp.Message)
