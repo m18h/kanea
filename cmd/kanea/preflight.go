@@ -608,6 +608,43 @@ func checkEdgeUser() checkResult {
 	return pass("edge user", provision.EdgeUser)
 }
 
+// unitStateTimeout bounds one `systemctl is-enabled` or `is-active`: both
+// answer from systemd's memory, and doctor must not hang on a wedged one.
+const unitStateTimeout = 10 * time.Second
+
+// checkEdgeUnit reports whether the installed edge is enabled and running
+// (PRD §5.2.6, v1.130). unitIs answers one `systemctl is-enabled` or
+// `is-active` for the unit.
+//
+// Every node set up by an init older than v1.130 has the unit and never
+// started it. The two halves are reported apart because they fail apart:
+// `kanea upgrade` restarts the edge, which starts a unit that was never
+// enabled and leaves it to disappear at the next reboot. Warnings, since
+// kanead works either way; nil when there is no unit, because `kanea edge`
+// run by hand is a dev topology and this check is about the installed one.
+func checkEdgeUnit(unitDir string, unitIs func(verb string) bool) *checkResult {
+	if _, err := os.Stat(filepath.Join(unitDir, edgeUnit)); err != nil {
+		return nil
+	}
+	const name = "edge unit"
+	enabled, active := unitIs("is-enabled"), unitIs("is-active")
+	var r checkResult
+	switch {
+	case enabled && active:
+		r = pass(name, "enabled and running")
+	case active:
+		r = warn(name, "kanea-edge is running but not enabled, so it stays down after a reboot",
+			"sudo systemctl enable kanea-edge")
+	case enabled:
+		r = warn(name, "kanea-edge is enabled but not running, so nothing from outside reaches a service",
+			"`systemctl status kanea-edge` and `journalctl -u kanea-edge -n 50` say why")
+	default:
+		r = warn(name, "kanea-edge is neither enabled nor running, so nothing from outside reaches a service",
+			"sudo systemctl enable --now kanea-edge")
+	}
+	return &r
+}
+
 func checkSocket(name, path, fix string) checkResult {
 	if _, err := os.Stat(path); err != nil {
 		return fail(name, path+" is not present", fix)

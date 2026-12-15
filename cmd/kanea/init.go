@@ -58,7 +58,7 @@ func runInit(args []string) error {
 	listenKey := fs.String("listen-key", "", "TLS private key for --listen")
 	adminUser := fs.String("admin-user", "", "first admin's username (default: prompt)")
 	noStart := fs.Bool("no-start", false,
-		"write units but do not start kanead or create the first account")
+		"write units but do not start kanead and kanea-edge or create the first account")
 	timeout := fs.Duration("timeout", 2*time.Minute, "how long to wait for kanead to come up")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -491,6 +491,15 @@ func runDoctor(args []string) error {
 		serviceCIDR6:   s.serviceCIDR6,
 		offline:        *offline,
 	})...)
+	// Doctor's alone, never init's: init runs its checks before the unit is
+	// written, and starting it is init's last step.
+	if provision.SystemdAvailable() {
+		if r := checkEdgeUnit(provision.DefaultUnitDir, func(verb string) bool {
+			return systemctl(context.Background(), unitStateTimeout, verb, "--quiet", edgeUnit) == nil
+		}); r != nil {
+			results = append(results, *r)
+		}
+	}
 	ok, skipped := renderCheckResults(o, results)
 	if skipped > 0 {
 		// A count, at the end. Each skipped line already says how to resolve

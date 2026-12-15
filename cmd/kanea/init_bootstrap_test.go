@@ -56,10 +56,15 @@ func (f *fakeAdminAPI) PutUser(_ context.Context, name, password string, role au
 type recordingRunner struct {
 	calls [][]string
 	fake  *fakeAdminAPI
+	// failUnit, when set, fails every call whose last argument names it.
+	failUnit string
 }
 
 func (r *recordingRunner) run(_ context.Context, args ...string) error {
 	r.calls = append(r.calls, args)
+	if r.failUnit != "" && len(args) > 0 && args[len(args)-1] == r.failUnit {
+		return errors.New("exit status 1")
+	}
 	if len(args) > 0 && args[0] == "restart" && r.fake != nil {
 		r.fake.restarted = true
 	}
@@ -112,6 +117,63 @@ func TestBootstrapCreatesTheFirstAdminAndRestartsOnce(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "sw0rdfish-passw0rd") {
 		t.Errorf("the password leaked into the output:\n%s", buf.String())
+	}
+}
+
+// The bug of every init before v1.130: the edge unit was written and never
+// started, so a fresh node answered on no HTTP(S) port. Enabled as well as
+// started, or the node loses its ingress at the first reboot; and after
+// kanead, in its own call, so a unit that will not start cannot take the
+// control plane's start down with it.
+func TestBootstrapEnablesAndStartsTheEdgeAfterKanead(t *testing.T) {
+	fake := &fakeAdminAPI{
+		health: api.Health{Listen: "127.0.0.1:8600"},
+		users:  []auth.User{{Name: "michael", Role: auth.RoleAdmin}},
+	}
+	runner := &recordingRunner{}
+	var buf bytes.Buffer
+
+	opts := testBootstrapOptions(fake, runner)
+	if err := bootstrapDaemon(&out{w: &buf}, bufio.NewReader(strings.NewReader("")), opts); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	kanead, edge := -1, -1
+	for i, call := range runner.calls {
+		switch strings.Join(call, " ") {
+		case "enable --now kanead":
+			kanead = i
+		case "enable --now kanea-edge":
+			edge = i
+		}
+	}
+	if kanead < 0 || edge < 0 || edge < kanead {
+		t.Errorf("systemctl calls = %v, want `enable --now kanead` and then `enable --now kanea-edge`", runner.calls)
+	}
+}
+
+func TestBootstrapFailsWhenTheEdgeDoesNotStart(t *testing.T) {
+	fake := &fakeAdminAPI{listenAfterRestart: "127.0.0.1:8600"}
+	runner := &recordingRunner{failUnit: "kanea-edge"}
+	var buf bytes.Buffer
+	reader := bufio.NewReader(strings.NewReader("michael\nsw0rdfish-passw0rd\n"))
+
+	err := bootstrapDaemon(&out{w: &buf}, reader, testBootstrapOptions(fake, runner))
+	if err == nil {
+		t.Fatalf("bootstrap succeeded on a node whose edge did not start:\n%s", buf.String())
+	}
+	// The control plane's half is done and stays done: the operator fixes
+	// the edge, and is not walked through the account step again.
+	if len(fake.putCalls) != 1 {
+		t.Errorf("PutUser calls = %v, want the admin created before the edge is tried", fake.putCalls)
+	}
+	got := buf.String()
+	if strings.Contains(got, "Kanea is running.") {
+		t.Errorf("the summary was printed over a node that serves no traffic:\n%s", got)
+	}
+	for _, want := range []string{"journalctl -u kanea-edge", "sudo systemctl enable --now kanea-edge"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output does not say %q:\n%s", want, got)
+		}
 	}
 }
 

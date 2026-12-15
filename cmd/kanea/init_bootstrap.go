@@ -251,7 +251,7 @@ func listenFromNodeConfig(cfg *nodeconfig.Config, explicitListen bool) (addr str
 func printManualNext(o *out) {
 	o.println()
 	o.println("Next:")
-	o.println("  1. sudo systemctl daemon-reload && sudo systemctl enable --now kanead")
+	o.println("  1. sudo systemctl daemon-reload && sudo systemctl enable --now kanead kanea-edge")
 	o.println("  2. sudo kanea user add --role admin <name>   # the first account")
 	o.println("  3. kanea run <spec.hcl>                      # deploy something")
 	o.println()
@@ -271,9 +271,10 @@ type bootstrapOptions struct {
 	run                                   func(ctx context.Context, args ...string) error
 }
 
-// bootstrapDaemon starts kanead, creates the first admin over the socket, and
-// prints the summary. Every failure path prints the manual steps first: an
-// operator whose init died halfway still has the recipe the old init printed.
+// bootstrapDaemon starts kanead, creates the first admin over the socket,
+// starts the edge, and prints the summary. Every failure path before the edge
+// prints the manual steps first: an operator whose init died halfway still has
+// the recipe the old init printed.
 func bootstrapDaemon(o *out, reader *bufio.Reader, opts bootstrapOptions) error {
 	ctx := context.Background()
 
@@ -365,6 +366,10 @@ func bootstrapDaemon(o *out, reader *bufio.Reader, opts bootstrapOptions) error 
 		}
 	}
 
+	if err := startEdge(ctx, o, opts.run); err != nil {
+		return err
+	}
+
 	initSummary(o, summaryInfo{
 		dashboard:       dashboardFor(health),
 		admin:           adminName,
@@ -374,6 +379,29 @@ func bootstrapDaemon(o *out, reader *bufio.Reader, opts bootstrapOptions) error 
 		nodeCIDR6: opts.nodeCIDR6, clusterCIDR6: opts.clusterCIDR6, serviceCIDR6: opts.serviceCIDR6,
 	})
 	return o.Err()
+}
+
+// startEdge enables and starts kanea-edge (PRD §5.2.6, v1.130). Until v1.130
+// init wrote the unit and never started it, so a fresh node answered on no
+// HTTP(S) port and nothing said so.
+//
+// Its own step, after everything kanead's: the edge is a separate process
+// that depends on nothing here, and a unit that will not start (no kanea-edge
+// account is the usual reason) must not cost the node its first admin. It is
+// a failure all the same, not a warning: a summary reading "Kanea is running"
+// over a node that serves no traffic is the thing init refuses to print.
+// `enable --now` is a no-op on a unit already enabled and running, so a
+// re-run never bounces public traffic.
+func startEdge(ctx context.Context, o *out, run func(ctx context.Context, args ...string) error) error {
+	o.println("Starting kanea-edge:")
+	if err := run(ctx, "enable", "--now", "kanea-edge"); err != nil {
+		o.println("  kanea-edge did not start. kanead is running and the accounts stand;")
+		o.println("  nothing from outside reaches a service until the edge is up.")
+		o.println("  `systemctl status kanea-edge` and `journalctl -u kanea-edge -n 50` say why.")
+		o.println("  Then: sudo systemctl enable --now kanea-edge")
+		return fmt.Errorf("start kanea-edge: %w", err)
+	}
+	return nil
 }
 
 // dashboardFor derives the summary's URL from what the daemon actually bound:

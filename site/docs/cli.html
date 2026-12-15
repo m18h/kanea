@@ -117,7 +117,7 @@
         <tr><td><code>--timeout</code></td><td><code>2m</code></td><td>How long to wait for kanead to come up.</td></tr>
         <tr><td><code>--bundle</code></td><td>-</td><td>Install the host components from an offline bundle.</td></tr>
         <tr><td><code>--no-install</code></td><td>off</td><td>Skip the host components and assume they are present.</td></tr>
-        <tr><td><code>--no-start</code></td><td>off</td><td>Write the files, but do not start kanead or create the first account.</td></tr>
+        <tr><td><code>--no-start</code></td><td>off</td><td>Write the files, but do not start kanead and kanea-edge or create the first account.</td></tr>
         <tr><td><code>--skip-checks</code></td><td>off</td><td>Run the ceremony without the preflight checks.</td></tr>
         <tr><td><code>--skip-units</code></td><td>off</td><td>Do not write systemd units.</td></tr>
       </tbody>
@@ -220,6 +220,11 @@
       cgroups v2 and slice placement, the kernel, the memory floor, subnet overlap, the state
       database's permissions, disk headroom and clock synchronisation. It also names a host
       firewall that drops alloc traffic.
+    </p>
+    <p>
+      Where the <code>kanea-edge</code> unit is installed, the <code>edge unit</code> line
+      says whether it is enabled and running. Either one missing is a warning, with the
+      command that fixes it.
     </p>
     <p>
       A <code>/etc/kanea/kanea.hcl</code> that does not load is a failed check, and the other

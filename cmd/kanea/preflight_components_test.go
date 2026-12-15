@@ -22,6 +22,49 @@ func scratchLayout(t *testing.T) provision.Layout {
 	}
 }
 
+// Enabled and running are reported apart: `kanea upgrade` restarts the edge,
+// which starts a never-enabled unit and leaves it to vanish at the next
+// reboot, and that node must not read as healthy.
+func TestCheckEdgeUnit(t *testing.T) {
+	unitDir := t.TempDir()
+	state := func(enabled, active bool) func(string) bool {
+		return func(verb string) bool {
+			if verb == "is-enabled" {
+				return enabled
+			}
+			return active
+		}
+	}
+	if r := checkEdgeUnit(unitDir, state(false, false)); r != nil {
+		t.Errorf("a node with no edge unit got a finding: %+v", *r)
+	}
+	if err := os.WriteFile(filepath.Join(unitDir, edgeUnit), []byte("[Unit]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name            string
+		enabled, active bool
+		warn            bool
+		fix             string
+	}{
+		{name: "enabled and running", enabled: true, active: true},
+		{name: "never started", warn: true, fix: "sudo systemctl enable --now kanea-edge"},
+		{name: "started by an upgrade, not enabled", active: true, warn: true, fix: "sudo systemctl enable kanea-edge"},
+		{name: "enabled, not running", enabled: true, warn: true, fix: "journalctl -u kanea-edge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := checkEdgeUnit(unitDir, state(tc.enabled, tc.active))
+			if r == nil {
+				t.Fatal("no result for an installed unit")
+			}
+			// Never a failure: doctor's exit code is about kanead.
+			if !r.OK || r.Warn != tc.warn || !strings.Contains(r.Fix, tc.fix) {
+				t.Errorf("got %+v, want OK, warn=%v and a fix containing %q", *r, tc.warn, tc.fix)
+			}
+		})
+	}
+}
+
 // The split is the point: platform checks gate `kanea init` before anything is
 // installed, so none of them may be about software the installer places. A
 // component check in that set would fail every fresh node on the absence of
