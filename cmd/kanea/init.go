@@ -56,6 +56,13 @@ func runInit(args []string) error {
 		"API/dashboard network address written to "+nodeconfig.DefaultPath+" (\"none\" keeps it socket-only)")
 	listenCert := fs.String("listen-cert", "", "TLS certificate for --listen (required beyond loopback)")
 	listenKey := fs.String("listen-key", "", "TLS private key for --listen")
+	tlsMode := fs.String("tls-mode", "",
+		"where service certificates come from, written to tls.default_mode: "+strings.Join(modeNames(), ", "))
+	baseDomain := fs.String("base-domain", "",
+		"services are named <service>.<project>.<base-domain>; written to base_domain")
+	acmeEmail := fs.String("acme-email", "", "the ACME account's email, written to acme.email")
+	acmeDirectory := fs.String("acme-directory", "",
+		"the ACME directory, written to acme.directory: production, staging or a URL")
 	adminUser := fs.String("admin-user", "", "first admin's username (default: prompt)")
 	noStart := fs.Bool("no-start", false,
 		"write units but do not start kanead and kanea-edge or create the first account")
@@ -158,6 +165,16 @@ func runInit(args []string) error {
 		listener = &decision
 	}
 
+	// Asked second, and for the listener's reason: before anything is
+	// checked or installed, so a refused answer costs only the retype.
+	certs, err := resolveCerts(o, reader, stdinIsTerminal(), certFlags{
+		mode: *tlsMode, baseDomain: *baseDomain, email: *acmeEmail, directory: *acmeDirectory,
+		explicit: explicit,
+	}, nodeCfg, detectPublicIPv4)
+	if err != nil {
+		return err
+	}
+
 	// `--containerd external` adopts the daemon already on the node instead of
 	// installing one. Resolved here so the checks below and the install below
 	// agree about which socket this node's runtime lives on.
@@ -229,7 +246,7 @@ func runInit(args []string) error {
 		dataDir: *dataDir, logDir: *logDir,
 		nodeCIDR: *nodeCIDR, clusterCIDR: *clusterCIDR,
 		nodeCIDR6: *nodeCIDR6, clusterCIDR6: *clusterCIDR6, serviceCIDR6: *serviceCIDR6,
-		listener: listener,
+		listener: listener, certs: certs,
 	}); err != nil {
 		return err
 	}
@@ -271,6 +288,7 @@ func runInit(args []string) error {
 		listen: listenAddr, adminUser: *adminUser, timeout: *timeout,
 		nodeCIDR: *nodeCIDR, clusterCIDR: *clusterCIDR, serviceCIDR: current.serviceCIDR,
 		nodeCIDR6: *nodeCIDR6, clusterCIDR6: *clusterCIDR6, serviceCIDR6: *serviceCIDR6,
+		certs: certSummaryFor(nodeCfg, certs), certsChanged: certs.changes(nodeCfg),
 		client: api.NewClient(current.socket),
 		run: func(ctx context.Context, args ...string) error {
 			return systemctl(ctx, *timeout, args...)

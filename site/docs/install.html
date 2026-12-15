@@ -152,7 +152,8 @@
     <h2 id="install-init">Set up the node</h2>
 
     <p>
-      <code>sudo kanea init</code> runs the preflight checks, installs the host
+      <code>sudo kanea init</code> asks where the dashboard listens and where service
+      certificates come from, runs the preflight checks, installs the host
       components, generates the master key, writes the
       <a href="concepts.html#term-node-config">node config</a> and the systemd units,
       starts <a href="concepts.html#term-kanead">kanead</a>, creates the first admin
@@ -181,14 +182,47 @@
         <p>
           Press Enter to accept <code>127.0.0.1:8600</code>, type an address such as
           <code>192.168.1.10:8600</code> to reach the dashboard from other machines, or
-          answer <code>none</code> to keep the API on its unix socket only. Init then
-          checks the node and installs the host components, printing one line per check
-          and per component.
+          answer <code>none</code> to keep the API on its unix socket only.
         </p>
         <p>
           Init asks this only when <code>--listen</code> is not passed and stdin is a
           terminal. A <a href="node-config.html#nodeconfig-bind"><code>bind.api_addr</code></a>
           already in the node config also replaces the question.
+        </p>
+      </li>
+      <li>
+        <h3>Choose where certificates come from</h3>
+        <p>
+          Init lists four choices. Answer with the number or the word, or press Enter
+          for <code>later</code>.
+        </p>
+        <div class="tablewrap">
+          <table>
+            <thead><tr><th>Choice</th><th>Use it when</th><th>Init then asks for</th></tr></thead>
+            <tbody>
+              <tr><td><code>acme</code></td><td>You own a domain and the node is reachable from the internet. Certificates come from Let's Encrypt.</td><td>A base domain, and the account's email</td></tr>
+              <tr><td><code>sslip</code></td><td>The node has a public IPv4 address and you have no domain. Services are named under <code>&lt;address&gt;.sslip.io</code>, with certificates from Let's Encrypt.</td><td>The address, and the account's email</td></tr>
+              <tr><td><code>self-signed</code></td><td>The node is on a private network. Certificates come from the node's own CA, which you install on each device.</td><td>A base domain</td></tr>
+              <tr><td><code>later</code></td><td>You have not decided. Nothing is written, and exposed services are served over plain HTTP until you choose.</td><td>Nothing</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A service is named
+          <code>&lt;service&gt;.&lt;project&gt;.&lt;base domain&gt;</code>. Press Enter
+          at the base domain to set none: services are then reached by the domains their
+          specs list. For <code>sslip</code>, init proposes a public address it finds on
+          the node's interfaces. Type the address yourself when the node sits behind its
+          provider's NAT. The limits of sslip.io are in
+          <a href="domains.html#dns-sslip-limits">Domains and HTTPS</a>.
+        </p>
+        <p>
+          Init asks this only on a terminal, when no certificate flag is passed, and when
+          the node config has no <code>base_domain</code>, <code>tls.default_mode</code>
+          or <code>acme.email</code> yet. After <code>later</code>, run init again to be
+          asked again, or follow <a href="domains.html">Domains and HTTPS</a> by hand.
+          Init then checks the node and installs the host components, printing one line
+          per check and per component.
         </p>
       </li>
       <li>
@@ -214,8 +248,10 @@
         <h3>Read the summary</h3>
         <p>
           Init ends with <code>Kanea is running.</code>, the dashboard URL, the internal
-          DNS address and the three address ranges. Open the dashboard URL and sign in
-          with the account you created.
+          DNS address, the certificate setup and the three address ranges. The
+          <code>Certificates</code> lines say what still has to be true, such as DNS
+          records and open ports, and which command checks it. Open the dashboard URL and
+          sign in with the account you created.
         </p>
       </li>
       <li>
@@ -243,6 +279,16 @@ kanea init: &lt;version&gt;
 
 API/dashboard listen address [127.0.0.1:8600] ("none" for socket-only): 192.168.1.10:8600
 Listener certificate already present at /etc/kanea/api.crt; leaving it alone.
+
+Certificates for the services this node exposes:
+  1  acme          Let's Encrypt, for a domain you own
+  2  sslip         Let's Encrypt, for this node's public IP address (names under sslip.io)
+  3  self-signed   this node's own CA, for a private network
+  4  later         decide later; nothing is set up now
+Choice [later]: 1
+  Services are named &lt;service&gt;.&lt;project&gt;.&lt;base domain&gt;.
+Base domain, for example apps.example.com (Enter for none): apps.example.com
+Email for the Let's Encrypt account: ops@example.com
 
 Checking this node:
   ok    platform         linux/amd64
@@ -294,6 +340,10 @@ Kanea is running.
 
   Dashboard      https://192.168.1.10:8600   (log in as "&lt;name&gt;")
   Internal DNS   10.244.0.1:53   (allocs resolve &lt;service&gt;.&lt;project&gt; here)
+  Certificates   Let's Encrypt, account ops@example.com
+                 services are named &lt;service&gt;.&lt;project&gt;.apps.example.com
+                 needs each name resolving to this node, and ports 80 and 443 open from the internet
+                 check with `kanea cert list`
 
   Addressing
     node CIDR      10.244.0.0/24      this node's allocs
@@ -336,7 +386,10 @@ bind {
       Init pins the directories and address ranges so the node keeps them whatever a
       later release chooses as a default. Answering <code>none</code> to the listen
       question leaves <code>api_addr</code> out. An address beyond loopback also gets
-      <code>api_cert</code> and <code>api_key</code>.
+      <code>api_cert</code> and <code>api_key</code>. A certificate choice other than
+      <code>later</code> adds <code>base_domain</code>, a <code>tls</code> stanza with
+      <code>default_mode</code> and, for the two Let's Encrypt choices, an
+      <code>acme</code> stanza with <code>email</code>.
     </p>
     <p>
       Every other setting on the node is an attribute of this file, listed in the
@@ -377,7 +430,9 @@ bind {
     </div>
     <p>
       A re-run with no flags that finds nothing missing leaves the file untouched. Init
-      restarts kanead only when the listener it settled differs from the running one.
+      restarts kanead only when the listener it settled differs from the running one, or
+      when the run changed the certificate settings of a kanead that was already running.
+      It never restarts the edge.
     </p>
 
     <h3 id="install-init-flags">Useful init flags</h3>
@@ -390,6 +445,9 @@ bind {
         <thead><tr><th>Flag</th><th>Default</th><th>Why</th></tr></thead>
         <tbody>
           <tr><td><code>--listen</code></td><td><code>127.0.0.1:8600</code></td><td>Skips the prompt and replaces the API settings of the file's <code>bind</code> stanza. <code>none</code> keeps the API socket-only.</td></tr>
+          <tr><td><code>--tls-mode</code></td><td>-</td><td>Skips the certificate question. One of <code>acme</code>, <code>self-signed</code>, <code>provided</code> or <code>plaintext</code>, written to <code>tls.default_mode</code>. <code>acme</code> needs <code>--acme-email</code> unless the node config already has an account.</td></tr>
+          <tr><td><code>--base-domain</code></td><td>-</td><td>Written to <code>base_domain</code>. For sslip.io, pass <code>&lt;address&gt;.sslip.io</code>.</td></tr>
+          <tr><td><code>--acme-email</code></td><td>-</td><td>The Let's Encrypt account's email, written to <code>acme.email</code>.</td></tr>
           <tr><td><code>--admin-user</code></td><td>prompt</td><td>With a piped password, makes the whole run scriptable.</td></tr>
           <tr><td><code>--containerd external</code></td><td>install our own</td><td>Adopt the containerd already on the node.</td></tr>
           <tr><td><code>--bundle</code></td><td>-</td><td>Install the host components from an <a href="#install-airgapped">offline bundle</a>.</td></tr>

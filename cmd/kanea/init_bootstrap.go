@@ -267,8 +267,13 @@ type bootstrapOptions struct {
 	nodeCIDR                              string
 	clusterCIDR, serviceCIDR              string
 	nodeCIDR6, clusterCIDR6, serviceCIDR6 string
-	client                                adminAPI
-	run                                   func(ctx context.Context, args ...string) error
+	// certs is the node's certificate setup, for the summary. certsChanged
+	// says this run wrote certificate settings the file did not hold, which a
+	// kanead that was already running has not read.
+	certs        certSummary
+	certsChanged bool
+	client       adminAPI
+	run          func(ctx context.Context, args ...string) error
 }
 
 // bootstrapDaemon starts kanead, creates the first admin over the socket,
@@ -277,6 +282,11 @@ type bootstrapOptions struct {
 // the recipe the old init printed.
 func bootstrapDaemon(o *out, reader *bufio.Reader, opts bootstrapOptions) error {
 	ctx := context.Background()
+
+	// Asked before anything is started: a kanead that answers now read
+	// kanea.hcl before this run wrote it.
+	_, healthErr := opts.client.Health(ctx)
+	alreadyRunning := healthErr == nil
 
 	o.println("Starting kanead:")
 	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--now", "kanead"}} {
@@ -347,8 +357,17 @@ func bootstrapDaemon(o *out, reader *bufio.Reader, opts bootstrapOptions) error 
 	// whatever the previous run settled. health.Listen is the daemon's
 	// *configured* address, reported verbatim, so an unchanged re-run
 	// compares equal and nothing restarts.
-	if (created && opts.listen != "") || opts.listen != health.Listen {
-		o.println("Restarting kanead so the settled listener takes effect…")
+	//
+	// The certificate settings are the other reason (v1.131): kanead reads
+	// kanea.hcl once, so a re-run that decided them restarts a daemon that
+	// was already up. A daemon this run started read the file as written.
+	listenerMoved := (created && opts.listen != "") || opts.listen != health.Listen
+	if listenerMoved || (opts.certsChanged && alreadyRunning) {
+		if listenerMoved {
+			o.println("Restarting kanead so the settled listener takes effect…")
+		} else {
+			o.println("Restarting kanead so the certificate settings take effect…")
+		}
 		if err := opts.run(ctx, "restart", "kanead"); err != nil {
 			printManualNext(o)
 			return fmt.Errorf("restart kanead: %w", err)
@@ -377,6 +396,7 @@ func bootstrapDaemon(o *out, reader *bufio.Reader, opts bootstrapOptions) error 
 		dnsAddr:         dnsAddrFor(opts.nodeCIDR),
 		nodeCIDR:        opts.nodeCIDR, clusterCIDR: opts.clusterCIDR, serviceCIDR: opts.serviceCIDR,
 		nodeCIDR6: opts.nodeCIDR6, clusterCIDR6: opts.clusterCIDR6, serviceCIDR6: opts.serviceCIDR6,
+		certs: opts.certs,
 	})
 	return o.Err()
 }
@@ -434,6 +454,7 @@ type summaryInfo struct {
 	dnsAddr                               string // "" when the internal DNS is not running
 	nodeCIDR, clusterCIDR, serviceCIDR    string
 	nodeCIDR6, clusterCIDR6, serviceCIDR6 string
+	certs                                 certSummary
 }
 
 // initSummary is a pure renderer over summaryInfo, so a test can pin every
@@ -457,6 +478,7 @@ func initSummary(o *out, s summaryInfo) {
 	if s.dnsAddr != "" {
 		o.printf("  Internal DNS   %s   (allocs resolve <service>.<project> here)\n", s.dnsAddr)
 	}
+	s.certs.render(o)
 	o.println()
 	o.println("  Addressing")
 	o.printf("    node CIDR      %-18s this node's allocs\n", s.nodeCIDR)

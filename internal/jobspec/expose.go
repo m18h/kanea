@@ -306,7 +306,7 @@ func validateExposeDomains(svc *Service, e *Expose, seen map[string]bool) hcl.Di
 
 	for _, raw := range e.Domains {
 		domain := canonicalDomain(raw)
-		if err := checkDomain(domain); err != nil {
+		if err := CheckDomain(domain); err != nil {
 			diags = append(diags, &hcl.Diagnostic{
 				Severity: hcl.DiagError,
 				Summary:  "Invalid domain",
@@ -423,11 +423,16 @@ func describeMode(mode string) string {
 	return fmt.Sprintf("%q", mode)
 }
 
-// checkDomain reports why a string is not usable as a route hostname.
+// CheckDomain reports why a string is not usable as a route hostname. The
+// error is a predicate ("is empty", "looks like a URL"): the caller names the
+// subject.
 //
 // The rejections are all things that "work" somewhere else and would silently
 // never match here: a URL instead of a host, a port suffix, a wildcard.
-func checkDomain(d string) error {
+//
+// Exported for `kanea init`, which checks a base domain before writing it:
+// every generated name ends in one, so the same rules decide it.
+func CheckDomain(d string) error {
 	switch {
 	case d == "":
 		return fmt.Errorf("is empty")

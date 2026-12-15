@@ -112,6 +112,10 @@
         <tr><td><code>--listen</code></td><td><code>127.0.0.1:8600</code></td><td>API/dashboard network address written to <code>/etc/kanea/kanea.hcl</code>. <code>none</code> keeps it socket-only.</td></tr>
         <tr><td><code>--listen-cert</code></td><td>-</td><td>TLS certificate for <code>--listen</code>.</td></tr>
         <tr><td><code>--listen-key</code></td><td>-</td><td>TLS private key for <code>--listen</code>.</td></tr>
+        <tr><td><code>--tls-mode</code></td><td>prompt</td><td>Where service certificates come from, written to <code>tls.default_mode</code>: <code>acme</code>, <code>self-signed</code>, <code>provided</code> or <code>plaintext</code>. <code>acme</code> is refused when neither <code>--acme-email</code> nor the node config names an account.</td></tr>
+        <tr><td><code>--base-domain</code></td><td>prompt</td><td>Services are named <code>&lt;service&gt;.&lt;project&gt;.&lt;base-domain&gt;</code>. Written to <code>base_domain</code>.</td></tr>
+        <tr><td><code>--acme-email</code></td><td>prompt</td><td>The ACME account's email, written to <code>acme.email</code>.</td></tr>
+        <tr><td><code>--acme-directory</code></td><td>-</td><td>The ACME directory, written to <code>acme.directory</code>: <code>production</code>, <code>staging</code> or an https URL. Needs an account.</td></tr>
         <tr><td><code>--reserve</code></td><td><code>256M</code></td><td>Memory reserved for the control plane.</td></tr>
         <tr><td><code>--admin-user</code></td><td>prompt</td><td>The first admin's username. With a piped password, init runs unattended.</td></tr>
         <tr><td><code>--timeout</code></td><td><code>2m</code></td><td>How long to wait for kanead to come up.</td></tr>
