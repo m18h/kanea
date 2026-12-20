@@ -120,16 +120,15 @@ func splitDebugArgs(args []string) (service string, command []string, err error)
 			"usage: kanea debug [--project P] [--image REF] [-it] <[project/]service> [-- <command> [args…]]")
 	}
 	service = args[0]
-	rest := args[1:]
-	if len(rest) == 0 {
+	if len(args) < 2 {
 		return service, nil, nil
 	}
-	if rest[0] != "--" {
+	if args[1] != "--" {
 		return "", nil, fmt.Errorf(
 			"put the command after `--`, so its flags are not read as kanea's: "+
-				"kanea debug %s -- %s", service, strings.Join(rest, " "))
+				"kanea debug %s -- %s", service, strings.Join(args[1:], " "))
 	}
-	command = rest[1:]
+	command = args[2:]
 	if len(command) == 0 {
 		return "", nil, errors.New("nothing after `--`")
 	}
