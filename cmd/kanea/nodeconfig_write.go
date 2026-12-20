@@ -27,6 +27,9 @@ type nodeConfigWrite struct {
 	// listener is init's decision about the API/dashboard listener, or nil
 	// when the file's own bind stanza owns it and must be left as written.
 	listener *listenDecision
+	// certs is init's decision about service certificates, or nil when this
+	// run decided nothing and the file is left as written.
+	certs *certDecision
 }
 
 // writeNodeConfig records init's decisions in kanea.hcl, editing the file
@@ -53,20 +56,29 @@ func writeNodeConfig(o *out, w nodeConfigWrite) error {
 	// so a file that is merely formatted differently is not "changed".
 	before := edit.Bytes()
 
-	for _, pin := range []struct {
+	type pinned struct {
 		flag  string
 		value string
 		path  []string
-	}{
-		{"data-dir", w.dataDir, []string{"data_dir"}},
-		{"log-dir", w.logDir, []string{"alloc_log_dir"}},
-		{"node-cidr", w.nodeCIDR, []string{"network", "node_cidr"}},
-		{"cluster-cidr", w.clusterCIDR, []string{"network", "cluster_cidr"}},
-	} {
-		if w.explicit[pin.flag] || !edit.Has(pin.path...) {
-			edit.Set(cty.StringVal(pin.value), pin.path...)
+	}
+	pin := func(pins ...pinned) {
+		for _, p := range pins {
+			if w.explicit[p.flag] || !edit.Has(p.path...) {
+				edit.Set(cty.StringVal(p.value), p.path...)
+			}
 		}
 	}
+	pin(pinned{"data-dir", w.dataDir, []string{"data_dir"}},
+		pinned{"log-dir", w.logDir, []string{"alloc_log_dir"}})
+	// The base domain is a top-level attribute, and a new attribute is
+	// appended: written here, between the top-level pins and the first
+	// stanza, it sits with its kind on a fresh file instead of below every
+	// block.
+	if w.certs != nil && w.certs.baseDomain != "" {
+		edit.Set(cty.StringVal(w.certs.baseDomain), "base_domain")
+	}
+	pin(pinned{"node-cidr", w.nodeCIDR, []string{"network", "node_cidr"}},
+		pinned{"cluster-cidr", w.clusterCIDR, []string{"network", "cluster_cidr"}})
 	// The dual-stack trio has no default to pin: written when asked for,
 	// never as an empty string.
 	for _, v6 := range []struct {
@@ -100,6 +112,24 @@ func writeNodeConfig(o *out, w nodeConfigWrite) error {
 			if w.listener.cert != "" {
 				edit.Set(cty.StringVal(w.listener.cert), "bind", "api_cert")
 				edit.Set(cty.StringVal(w.listener.key), "bind", "api_key")
+			}
+		}
+	}
+
+	// A certificate decision is written as decided: the mode even when it is
+	// today's default, because the operator chose it and a later release's
+	// default must not choose again. An undecided field stays the file's.
+	if c := w.certs; c != nil {
+		for _, set := range []struct {
+			value string
+			path  []string
+		}{
+			{c.mode, []string{"tls", "default_mode"}},
+			{c.email, []string{"acme", "email"}},
+			{c.directory, []string{"acme", "directory"}},
+		} {
+			if set.value != "" {
+				edit.Set(cty.StringVal(set.value), set.path...)
 			}
 		}
 	}

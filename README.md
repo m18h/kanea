@@ -62,7 +62,7 @@ Pinning a version, verifying by hand, Homebrew, the container image and air-gapp
 
 ## Quickstart
 
-Set the node up. `kanea init` checks the host, installs the runtime, shows the master key once, starts kanead and the edge proxy, and creates your admin account:
+Set the node up. `kanea init` asks where the dashboard listens and where certificates come from, checks the host, installs the runtime, shows the master key once, starts kanead and the edge proxy, and creates your admin account:
 
 ```bash
 sudo kanea init
@@ -146,7 +146,7 @@ The repository holds the project's own documents:
 
 | File | Content |
 |---|---|
-| [`PRD.md`](./PRD.md) | Product requirements, the north star (v1.130) |
+| [`PRD.md`](./PRD.md) | Product requirements, the north star (v1.131) |
 | [`docs/DECISIONS.md`](./docs/DECISIONS.md) | The decision record: status, refusals, spike log |
 | [`docs/THREAT_MODEL.md`](./docs/THREAT_MODEL.md) | Boundaries, adversaries, OWASP Top 10 as built |
 | [`docs/DR_RUNBOOK.md`](./docs/DR_RUNBOOK.md) | Disaster recovery: read it before you need it |

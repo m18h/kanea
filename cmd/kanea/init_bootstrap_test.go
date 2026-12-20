@@ -31,9 +31,14 @@ type fakeAdminAPI struct {
 	// once a restart ran: a listener can close, not only open.
 	healthAfterRestart *api.Health
 	restarted          bool
+	// down makes Health fail until the runner starts kanead: a fresh node.
+	down bool
 }
 
 func (f *fakeAdminAPI) Health(context.Context) (api.Health, error) {
+	if f.down {
+		return api.Health{}, errors.New("dial unix /run/kanea/kanead.sock: no such file")
+	}
 	if f.restarted && f.healthAfterRestart != nil {
 		return *f.healthAfterRestart, nil
 	}
@@ -67,6 +72,9 @@ func (r *recordingRunner) run(_ context.Context, args ...string) error {
 	}
 	if len(args) > 0 && args[0] == "restart" && r.fake != nil {
 		r.fake.restarted = true
+	}
+	if r.fake != nil && strings.Join(args, " ") == "enable --now kanead" {
+		r.fake.down = false
 	}
 	return nil
 }

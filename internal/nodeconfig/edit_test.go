@@ -44,6 +44,28 @@ func TestEditorSetCreatesNestedBlocks(t *testing.T) {
 	}
 }
 
+// A new top-level attribute is appended, which on a file that already has
+// stanzas is below the last one: it is set apart like a stanza, and two set
+// one after the other stay together.
+func TestEditorSetsANewTopLevelAttributeApartFromTheStanzaAboveIt(t *testing.T) {
+	e := mustEditor(t, "data_dir = \"/var/lib/kanea\"\n\nnetwork {\n  node_cidr = \"10.244.0.0/24\"\n}\n")
+	e.Set(cty.StringVal("home.lan"), "base_domain")
+	e.Set(cty.StringVal("debug"), "log_level")
+	e.Set(cty.StringVal("/srv/kanea"), "data_dir")
+	const want = `data_dir = "/srv/kanea"
+
+network {
+  node_cidr = "10.244.0.0/24"
+}
+
+base_domain = "home.lan"
+log_level   = "debug"
+`
+	if got := string(e.Bytes()); got != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", got, want)
+	}
+}
+
 func TestEditorEditsInPlaceAndKeepsComments(t *testing.T) {
 	const src = `# The node's subnets. Do not renumber.
 network {

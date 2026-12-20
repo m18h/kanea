@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/hashicorp/hcl/v2/hclwrite"
 	"github.com/zclconf/go-cty/cty"
 )
@@ -71,7 +72,31 @@ func (e *Editor) Set(v cty.Value, path ...string) {
 	if len(path) == 0 {
 		return
 	}
-	e.body(path[:len(path)-1], true).SetAttributeValue(path[len(path)-1], v)
+	body, name := e.body(path[:len(path)-1], true), path[len(path)-1]
+	// A new attribute is appended. At the top level that can put it flush
+	// under a stanza's closing brace, or under a comment that was about
+	// something else, so there it gets the blank line a new stanza gets.
+	if body == e.file.Body() && body.GetAttribute(name) == nil && endsOnBlockOrComment(body) {
+		body.AppendNewline()
+	}
+	body.SetAttributeValue(name, v)
+}
+
+// endsOnBlockOrComment reports whether the last thing written in body is a
+// block or a comment, as opposed to an attribute or nothing.
+func endsOnBlockOrComment(body *hclwrite.Body) bool {
+	tokens := body.BuildTokens(nil)
+	for i := len(tokens) - 1; i >= 0; i-- {
+		switch tokens[i].Type {
+		case hclsyntax.TokenNewline:
+			continue
+		case hclsyntax.TokenCBrace, hclsyntax.TokenComment:
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // Unset removes the attribute at path. Absent is a no-op; the block it lived
