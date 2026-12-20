@@ -92,6 +92,12 @@ kanea describe shop/web      # spec, routes, volumes, allocs, stats and events</
       from disk, whether or not kanead is up. <code>kanea-containerd</code> is absent on a
       node set up with <code>kanea init --containerd external</code>.
     </p>
+    <p>
+      Older releases of <code>kanea init</code> wrote the <code>kanea-edge</code> unit and
+      never started it. <code>kanea doctor</code> reports that on its
+      <code>edge unit</code> line. Start the unit, and keep it across reboots, with:
+    </p>
+    <pre class="plain">sudo systemctl enable --now kanea-edge</pre>
 
     <h3 id="troubleshoot-doctor">Check the node</h3>
     <p>

@@ -155,8 +155,9 @@
       <code>sudo kanea init</code> runs the preflight checks, installs the host
       components, generates the master key, writes the
       <a href="concepts.html#term-node-config">node config</a> and the systemd units,
-      starts <a href="concepts.html#term-kanead">kanead</a>, and creates the first admin
-      account. Run it once, as root.
+      starts <a href="concepts.html#term-kanead">kanead</a>, creates the first admin
+      account, and starts <a href="concepts.html#term-edge">the edge</a>. Run it once, as
+      root.
     </p>
 
     <ol class="steps">
@@ -204,6 +205,9 @@
         <p>
           Enter a username, then a password twice. Pass <code>--admin-user</code> to skip
           the username prompt. Init answers <code>Created admin account "&lt;name&gt;".</code>
+          It then enables and starts <code>kanea-edge</code>. If that unit does not start,
+          init stops there and prints where to look; kanead and the account are in place,
+          and running init again is safe.
         </p>
       </li>
       <li>
@@ -282,6 +286,8 @@ password for &lt;name&gt;:
 again:
 Created admin account "&lt;name&gt;".
 Restarting kanead so the settled listener takes effect…
+Starting kanea-edge:
+…
 
 ───────────────────────────────────────────────────────────────
 Kanea is running.
@@ -389,7 +395,7 @@ bind {
           <tr><td><code>--bundle</code></td><td>-</td><td>Install the host components from an <a href="#install-airgapped">offline bundle</a>.</td></tr>
           <tr><td><code>--reserve</code></td><td><code>256M</code></td><td>The control plane's memory floor. A node that runs builds wants 512M, because buildkitd alone holds about 157 MiB.</td></tr>
           <tr><td><code>--node-cidr</code></td><td><code>10.244.0.0/24</code></td><td>This node's container subnet, written to <code>network.node_cidr</code>. Its <code>.1</code> is also the internal DNS address.</td></tr>
-          <tr><td><code>--no-start</code></td><td><code>false</code></td><td>Write everything and stop, without starting kanead or creating an account.</td></tr>
+          <tr><td><code>--no-start</code></td><td><code>false</code></td><td>Write everything and stop, without starting kanead and kanea-edge or creating an account.</td></tr>
           <tr><td><code>--skip-checks</code></td><td><code>false</code></td><td>Run without the preflight. A failed check stops init, so this is how you override one you disagree with.</td></tr>
         </tbody>
       </table>
