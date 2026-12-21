@@ -398,6 +398,26 @@ cat /sys/fs/cgroup/kanea-workloads.slice/memory.current</pre>
       still works meanwhile.
     </p>
 
+    <h3 id="troubleshoot-newuidmap">kanea-buildkit keeps restarting, or builds say buildkitd is not reachable</h3>
+    <p>
+      <code>journalctl -u kanea-buildkit -e</code> shows
+      <code>exec: "newuidmap": executable file not found</code>. The rootless build daemon
+      needs <code>newuidmap</code> and <code>newgidmap</code>, which come from a
+      distribution package. <code>kanea doctor</code> reports it under the
+      <code>id mapping</code> check.
+    </p>
+    <p>
+      <code>kanea init</code> installs the package, so this happens on a node set up by a
+      release before v0.45.2, or when the package was removed later, for example by
+      <code>apt autoremove</code>. Install it:
+    </p>
+    <pre class="plain">sudo apt-get install uidmap        # Debian, Ubuntu
+sudo dnf install shadow-utils      # RHEL, Fedora</pre>
+    <p>
+      <code>kanea-buildkit</code> starts by itself within a few seconds. Nothing else
+      needs a restart.
+    </p>
+
     <h3 id="troubleshoot-buildctl">Builds fail with "buildctl": executable file not found in $PATH</h3>
     <p>
       <code>buildctl</code> is installed in Kanea's own bin directory, and the kanead unit

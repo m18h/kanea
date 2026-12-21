@@ -144,6 +144,17 @@ func runInstall(args []string) error {
 	// itself in one direction (§5.2.12).
 	artefacts, imageComponents := splitByKind(components)
 
+	// The id-mapping tools the build daemon needs (PRD §5.2.12, v1.132),
+	// first: when they cannot be installed the run is refused, and it should
+	// be refused before two minutes of downloads rather than after. Only
+	// where the daemon will be started at all, which is where installImages
+	// goes on to do it.
+	if !*dryRun && !*skipUnits && provision.SystemdAvailable() && hasComponent(imageComponents, "buildkit") {
+		if err := ensureIDMapTools(ctx, o, bundleOf(source) != nil); err != nil {
+			return err
+		}
+	}
+
 	results, installErr := installer.Install(ctx, artefacts)
 	renderInstallResults(o, results)
 	if installErr != nil {
@@ -206,6 +217,25 @@ func runInstall(args []string) error {
 		o.println("  kanea doctor")
 	}
 	return o.Err()
+}
+
+// ensureIDMapTools installs newuidmap and newgidmap when the node lacks them,
+// and says what it did: a package manager run nobody was told about is the
+// kind of thing an operator finds in apt's history a year later.
+func ensureIDMapTools(ctx context.Context, o *out, offline bool) error {
+	res, err := provision.EnsureIDMapTools(ctx, offline)
+	if err != nil {
+		return err
+	}
+	switch {
+	case res.Installed != "":
+		o.printf("Installed the %s package (newuidmap and newgidmap, which rootless builds need).\n\n", res.Installed)
+	case res.Kept != "":
+		o.printf("Marked the %s package as manually installed, so `apt autoremove` leaves it (rootless builds need it).\n\n", res.Kept)
+	case res.Warning != "":
+		o.printf("WARN  %s\n\n", res.Warning)
+	}
+	return nil
 }
 
 // splitByKind separates artefact components from image ones, preserving order.

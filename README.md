@@ -45,6 +45,7 @@ The same binary carries the dashboard, build pipelines, autoscaling, backups and
 | Clock | NTP-synchronised |
 
 `kanea init` installs containerd, `runc`, rootless `buildkitd` and the wasmtime shim at pinned versions, under its own prefix.
+It also installs one distribution package when the node lacks it: `uidmap` (Debian, Ubuntu) or `shadow-utils` (RHEL, Fedora), which rootless builds need.
 To keep a containerd you already run, use `kanea init --containerd external`.
 
 The CLI also runs on macOS as a client for a remote node.
@@ -146,7 +147,7 @@ The repository holds the project's own documents:
 
 | File | Content |
 |---|---|
-| [`PRD.md`](./PRD.md) | Product requirements, the north star (v1.131) |
+| [`PRD.md`](./PRD.md) | Product requirements, the north star (v1.132) |
 | [`docs/DECISIONS.md`](./docs/DECISIONS.md) | The decision record: status, refusals, spike log |
 | [`docs/THREAT_MODEL.md`](./docs/THREAT_MODEL.md) | Boundaries, adversaries, OWASP Top 10 as built |
 | [`docs/DR_RUNBOOK.md`](./docs/DR_RUNBOOK.md) | Disaster recovery: read it before you need it |
