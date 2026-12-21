@@ -122,6 +122,18 @@ func runInit(args []string) error {
 	o := newOut()
 	o.printf("kanea init: %s\n\n", version)
 
+	// Which binary the units will name (PRD §5.2.6, v1.133), settled before
+	// a question is asked: the case it refuses should cost nothing.
+	var binary unitBinary
+	if !*skipUnits {
+		binary, err = daemonBinary{
+			running: executablePath(), installed: installedBinary, edge: hostEdgeView(),
+		}.choose()
+		if err != nil {
+			return err
+		}
+	}
+
 	// One reader for every prompt in this run. A second bufio.Reader over
 	// os.Stdin would buffer ahead and swallow lines meant for a later prompt:
 	// invisible on a terminal, fatal for a piped init.
@@ -270,8 +282,11 @@ func runInit(args []string) error {
 		return err
 	}
 	if !*skipUnits {
+		if err := binary.place(o, hostEdgeView()); err != nil {
+			return err
+		}
 		if err := writeUnits(o, unitOptions{
-			dir: *unitDir, reserve: *reserve, binary: executablePath(), prefix: *prefix,
+			dir: *unitDir, reserve: *reserve, binary: binary.path, prefix: *prefix,
 		}); err != nil {
 			return err
 		}
@@ -514,7 +529,7 @@ func runDoctor(args []string) error {
 	if provision.SystemdAvailable() {
 		if r := checkEdgeUnit(provision.DefaultUnitDir, func(verb string) bool {
 			return systemctl(context.Background(), unitStateTimeout, verb, "--quiet", edgeUnit) == nil
-		}); r != nil {
+		}, hostEdgeView()); r != nil {
 			results = append(results, *r)
 		}
 	}

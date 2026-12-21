@@ -35,27 +35,47 @@ func TestCheckEdgeUnit(t *testing.T) {
 			return active
 		}
 	}
-	if r := checkEdgeUnit(unitDir, state(false, false)); r != nil {
+	// Two views of one filesystem: everything open, and a unit that hides
+	// /root, which is where the unit below says its binary is.
+	open := edgeView{stat: statFrom(nil)}
+	closed := edgeView{hidden: []string{"/root"}, stat: statFrom(nil)}
+	if r := checkEdgeUnit(unitDir, state(false, false), open); r != nil {
 		t.Errorf("a node with no edge unit got a finding: %+v", *r)
 	}
-	if err := os.WriteFile(filepath.Join(unitDir, edgeUnit), []byte("[Unit]\n"), 0o600); err != nil {
+	unit := "[Service]\nExecStart=/root/kanea edge\nUser=kanea-edge\n"
+	if err := os.WriteFile(filepath.Join(unitDir, edgeUnit), []byte(unit), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name            string
 		enabled, active bool
-		warn            bool
-		fix             string
+		// hidden is set when the unit cannot see its own binary.
+		hidden bool
+		warn   bool
+		fix    string
 	}{
 		{name: "enabled and running", enabled: true, active: true},
 		{name: "never started", warn: true, fix: "sudo systemctl enable --now kanea-edge"},
 		{name: "started by an upgrade, not enabled", active: true, warn: true, fix: "sudo systemctl enable kanea-edge"},
 		{name: "enabled, not running", enabled: true, warn: true, fix: "journalctl -u kanea-edge"},
+		// The cause, not the journal: 203/EXEC says "Permission denied" and
+		// nothing about where init was run from.
+		{name: "enabled, its binary where the edge cannot run it", enabled: true, hidden: true,
+			warn: true, fix: "kanea init"},
+		// A running edge is running, whatever a stat of its path suggests.
+		{name: "running from a path that looks closed", enabled: true, active: true, hidden: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := checkEdgeUnit(unitDir, state(tc.enabled, tc.active))
+			edge := open
+			if tc.hidden {
+				edge = closed
+			}
+			r := checkEdgeUnit(unitDir, state(tc.enabled, tc.active), edge)
 			if r == nil {
 				t.Fatal("no result for an installed unit")
+			}
+			if tc.hidden && !tc.active && !strings.Contains(r.Detail, "/root/kanea") {
+				t.Errorf("the finding does not name the binary the unit runs: %+v", *r)
 			}
 			// Never a failure: doctor's exit code is about kanead.
 			if !r.OK || r.Warn != tc.warn || !strings.Contains(r.Fix, tc.fix) {

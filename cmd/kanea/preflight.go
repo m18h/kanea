@@ -642,13 +642,26 @@ const unitStateTimeout = 10 * time.Second
 // enabled and leaves it to disappear at the next reboot. Warnings, since
 // kanead works either way; nil when there is no unit, because `kanea edge`
 // run by hand is a dev topology and this check is about the installed one.
-func checkEdgeUnit(unitDir string, unitIs func(verb string) bool) *checkResult {
-	if _, err := os.Stat(filepath.Join(unitDir, edgeUnit)); err != nil {
+//
+// A unit that is not running because the edge cannot execute its binary is
+// named as that (v1.133): the journal says only "Permission denied", and the
+// cause is where an init older than v1.133 was run from.
+func checkEdgeUnit(unitDir string, unitIs func(verb string) bool, edge edgeView) *checkResult {
+	unit, err := os.ReadFile(filepath.Join(unitDir, edgeUnit)) // #nosec G304; a fixed unit name under the unit directory
+	if err != nil {
 		return nil
 	}
 	const name = "edge unit"
 	enabled, active := unitIs("is-enabled"), unitIs("is-active")
 	var r checkResult
+	if bin := edgeUnitBinary(string(unit)); !active && bin != "" {
+		if why := edge.cannotRun(bin); why != "" {
+			r = warn(name, "kanea-edge cannot run "+bin+" ("+why+"), so nothing from outside reaches a service",
+				"re-run `sudo kanea init` with this release (idempotent): it installs the binary at "+
+					installedBinary+", rewrites both units and starts the edge")
+			return &r
+		}
+	}
 	switch {
 	case enabled && active:
 		r = pass(name, "enabled and running")
