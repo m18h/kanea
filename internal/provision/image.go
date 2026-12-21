@@ -177,7 +177,11 @@ func (c *ImageClient) Import(ctx context.Context, archivePath string) error {
 		return fmt.Errorf("open %s: %w", archivePath, err)
 	}
 	defer func() { _ = f.Close() }() //nolint:errcheck // cleanup path
-	if _, err := c.client.Import(ctx, f, containerd.WithAllPlatforms(true)); err != nil {
+	// The node's platform, not all of them: Export writes one architecture's
+	// content under the image's whole index, and an import of every platform
+	// fails on the first entry the archive does not carry.
+	platform := platforms.OnlyStrict(ocispec.Platform{OS: "linux", Architecture: HostArch()})
+	if _, err := c.client.Import(ctx, f, containerd.WithImportPlatform(platform)); err != nil {
 		return fmt.Errorf("import %s: %w", archivePath, err)
 	}
 	return nil
