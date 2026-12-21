@@ -418,6 +418,28 @@ sudo dnf install shadow-utils      # RHEL, Fedora</pre>
       needs a restart.
     </p>
 
+    <h3 id="troubleshoot-edge-exec">kanea-edge keeps restarting with 203/EXEC, Permission denied</h3>
+    <p>
+      <code>journalctl -u kanea-edge -e</code> shows
+      <code>Failed to execute /root/kanea: Permission denied</code>, or a path under
+      <code>/home</code> or <code>/tmp</code>. kanead is running and nothing answers on
+      ports 80 and 443. <code>kanea doctor</code> names the binary on its
+      <code>edge unit</code> line.
+    </p>
+    <p>
+      The node was set up by a release before v0.45.3, with <code>kanea init</code> run
+      from a binary in a home directory or in <code>/tmp</code>. Both units name that
+      path. kanead is root and runs it; the edge is an unprivileged user in a unit that
+      cannot see those directories. Run init again with a current release, from wherever
+      the binary is:
+    </p>
+    <pre class="plain">sudo ./kanea init</pre>
+    <p>
+      It installs the binary at <code>/usr/local/bin/kanea</code>, rewrites both units and
+      starts the edge. It keeps the key, the accounts and your settings. Run
+      <code>kanea</code> from <code>/usr/local/bin</code> afterwards.
+    </p>
+
     <h3 id="troubleshoot-buildctl">Builds fail with "buildctl": executable file not found in $PATH</h3>
     <p>
       <code>buildctl</code> is installed in Kanea's own bin directory, and the kanead unit

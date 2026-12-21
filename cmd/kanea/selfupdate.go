@@ -193,18 +193,26 @@ func checksumFor(checksums []byte, asset string) (string, error) {
 	return "", fmt.Errorf("checksums.txt has no entry for %s: do not run this archive", asset)
 }
 
-// verifyChecksum compares a file against its published sha256.
-func verifyChecksum(path, wantHex string) error {
+// fileSHA256 is a file's sha256, in hex.
+func fileSHA256(path string) (string, error) {
 	f, err := os.Open(path) // #nosec G304: a path this process built
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer f.Close() //nolint:errcheck // read-only
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// verifyChecksum compares a file against its published sha256.
+func verifyChecksum(path, wantHex string) error {
+	got, err := fileSHA256(path)
+	if err != nil {
 		return err
 	}
-	got := hex.EncodeToString(h.Sum(nil))
 	if got != wantHex {
 		return fmt.Errorf("checksum mismatch for %s (got %s, want %s); do not run this archive",
 			filepath.Base(path), got, wantHex)

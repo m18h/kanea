@@ -166,6 +166,17 @@
       account, and starts <a href="concepts.html#term-edge">the edge</a>. Run it once, as
       root.
     </p>
+    <p>
+      Both daemons run the binary that ran <code>kanea init</code>, with one exception.
+      The edge is an unprivileged user in a unit that cannot see <code>/home</code>,
+      <code>/root</code> or <code>/tmp</code>, so a binary run from one of those, such as
+      a release archive unpacked in your home directory, is one it cannot execute. Init
+      then installs a copy at <code>/usr/local/bin/kanea</code>, names that in both
+      units and says so. Run <code>kanea</code> from that path afterwards:
+      <code>kanea upgrade</code> replaces the binary it is run from. If a different build
+      is already at <code>/usr/local/bin/kanea</code>, init stops before changing
+      anything and prints the two ways out.
+    </p>
 
     <ol class="steps">
       <li>
@@ -551,9 +562,12 @@ brew install kanea</pre>
     <p>
       On Linux the formula installs the same binary, but install a node with the script
       above. That puts the binary at <code>/usr/local/bin</code>, owned by root, where
-      <code>kanea upgrade</code> can replace it. If brew owns the binary on a node,
-      upgrade with <code>brew upgrade kanea</code>, then
-      <code>sudo kanea upgrade --no-fetch</code> to restart onto it.
+      <code>kanea upgrade</code> can replace it. Homebrew keeps its binary under
+      <code>/home/linuxbrew</code>, which the edge cannot see, so
+      <code>kanea init</code> run from brew's binary installs a copy at
+      <code>/usr/local/bin/kanea</code> and both daemons run the copy. Upgrade that copy
+      with <code>sudo /usr/local/bin/kanea upgrade</code>;
+      <code>brew upgrade kanea</code> changes only the CLI brew owns.
     </p>
     <p>
       The formula lives in its own tap,

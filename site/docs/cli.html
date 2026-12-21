@@ -231,7 +231,8 @@
     <p>
       Where the <code>kanea-edge</code> unit is installed, the <code>edge unit</code> line
       says whether it is enabled and running. Either one missing is a warning, with the
-      command that fixes it.
+      command that fixes it. A unit that is down because the edge cannot execute its
+      binary is reported as that, with the binary's path.
     </p>
     <p>
       A <code>/etc/kanea/kanea.hcl</code> that does not load is a failed check, and the other
