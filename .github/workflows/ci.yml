@@ -446,6 +446,13 @@ jobs:
       - name: govulncheck
         uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1
         with:
+          # The action sets up its own Go, `stable` by default, which scans
+          # with a newer standard library than the one the release is built
+          # with: v0.45.0's PRs were green here and its release gate, which
+          # runs `make check` on go.mod's version, refused the tag for six
+          # advisories fixed in the next patch. Scan what ships.
+          go-version-input: ""
+          go-version-file: go.mod
           go-package: ./...
       - name: gitleaks
         uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
