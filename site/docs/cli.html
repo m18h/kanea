@@ -155,7 +155,10 @@
     <p>
       Places the pinned host components: containerd, <code>runc</code>, rootless
       <code>buildkitd</code> and the wasmtime shim. <code>kanea init</code> runs it for you,
-      so use it directly to inspect the pins or repair one component.
+      so use it directly to inspect the pins or repair one component. It also installs the
+      distribution's <code>uidmap</code> or <code>shadow-utils</code> package when
+      <code>newuidmap</code> is missing, except with <code>--bundle</code>,
+      <code>--dry-run</code> or <code>--skip-units</code>.
     </p>
     <pre class="plain">sudo kanea install [flags]</pre>
     <div class="tablewrap"><table>

@@ -137,7 +137,11 @@ func componentChecks(opts preflightOptions) []checkResult {
 	results = append(results, checkBPF())
 	results = append(results, networkEgressChecks(opts)...)
 	if opts.buildkitSocket != "off" {
-		results = append(results, checkBuildkit(opts.buildkitSocket, opts.layout))
+		// The cause before the symptom: without the id-mapping tools the
+		// daemon never starts, and the socket line below only says it is
+		// absent.
+		results = append(results, checkIDMap(provision.MissingIDMapTool()),
+			checkBuildkit(opts.buildkitSocket, opts.layout))
 	}
 	results = append(results, checkFUSE(), checkWasmShim(opts.layout))
 	if !opts.offline {
@@ -354,6 +358,22 @@ func checkSubnets(layout provision.Layout, serviceCIDR string) checkResult {
 	}
 	return checkResult{Name: name, OK: true,
 		Detail: node + " in " + cluster + ", services " + serviceCIDR}
+}
+
+// checkIDMap reports whether newuidmap and newgidmap are installed (PRD
+// §5.2.12, v1.132); missing is the first that is not.
+//
+// `kanea init` installs them, so this is for the node where they went away
+// afterwards: they are a distribution package, and `apt autoremove` takes
+// one that arrived as another package's dependency. A warning, like the
+// build daemon's own: a node that never builds runs without them.
+func checkIDMap(missing string) checkResult {
+	const name = "id mapping"
+	if missing != "" {
+		return warn(name, missing+" is not installed, and the rootless build daemon cannot start without it",
+			"sudo "+provision.IDMapFix+"; kanea-buildkit then starts by itself")
+	}
+	return pass(name, "newuidmap and newgidmap")
 }
 
 // checkBuildkit verifies the build daemon, which §5.2.11 has always said

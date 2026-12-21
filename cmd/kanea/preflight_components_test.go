@@ -110,6 +110,7 @@ func TestComponentChecksCoverWhatThePRDPromises(t *testing.T) {
 		"containerd",       // §5.2.4
 		"bpf",              // §5.2.5: bpffs, cgroup2, and the pin directory
 		"buildkit",         // §5.2.11: "that the build socket answers"
+		"id mapping",       // §5.2.12 (v1.132): what the build daemon cannot start without
 		"version matrix",   // §15.4, §22 R1
 		"container subnet", // network.node_cidr/cluster_cidr against network.service_cidr
 		"fuse",             // §8
@@ -127,9 +128,26 @@ func TestBuildkitOffSkipsTheBuildCheck(t *testing.T) {
 		buildkitSocket: "off", offline: true,
 	})
 	for _, r := range results {
-		if r.Name == "buildkit" {
-			t.Error("builds.buildkit_addr = \"off\" still runs the build daemon check")
+		if r.Name == "buildkit" || r.Name == "id mapping" {
+			t.Errorf("builds.buildkit_addr = \"off\" still runs the %s check", r.Name)
 		}
+	}
+}
+
+// The missing tool is a warning that names the package: a node that never
+// builds runs without it, and one that does needs the command, not a socket
+// that is not there.
+func TestCheckIDMap(t *testing.T) {
+	if r := checkIDMap(""); !r.OK || r.Warn {
+		t.Errorf("both tools present: %+v", r)
+	}
+	r := checkIDMap("newgidmap")
+	if !r.OK || !r.Warn {
+		t.Errorf("a missing tool must be a warning: %+v", r)
+	}
+	if !strings.Contains(r.Detail, "newgidmap") || !strings.Contains(r.Fix, "apt-get install uidmap") ||
+		!strings.Contains(r.Fix, "dnf install shadow-utils") {
+		t.Errorf("the finding does not name the tool and both packages: %+v", r)
 	}
 }
 

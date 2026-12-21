@@ -68,6 +68,12 @@
       datapath is compiled into <code>kanea</code>.
     </p>
     <p>
+      Init installs one package from your distribution when the node lacks it:
+      <code>uidmap</code> on Debian and Ubuntu, <code>shadow-utils</code> on RHEL and
+      Fedora. It provides <code>newuidmap</code> and <code>newgidmap</code>, which the
+      rootless build daemon cannot start without. Init prints a line when it does this.
+    </p>
+    <p>
       To keep a containerd that is already on the machine, pass
       <code>--containerd external</code> to <code>kanea init</code>.
     </p>
@@ -467,6 +473,14 @@ bind {
       hashes are compiled into the binary and never fetched. <code>kanea doctor</code>
       checks the node against the same list.
     </p>
+    <p>
+      <code>kanea install</code> also makes sure <code>newuidmap</code> and
+      <code>newgidmap</code> are present, before it downloads anything. When either is
+      missing it installs the distribution's package with <code>apt-get</code> or
+      <code>dnf</code>. If it cannot, it stops and prints the command to run. A package
+      that is only there as another package's dependency is marked as manually installed,
+      so <code>apt autoremove</code> leaves it.
+    </p>
     <pre class="plain">kanea install --list         # the pinned versions, straight from the binary
 sudo kanea install --dry-run # resolve and verify every artefact, write nothing
 sudo kanea install           # kanea init runs this for you</pre>
@@ -605,6 +619,13 @@ sudo kanea init --bundle kanea-bundle.tar.gz              # air-gapped node</pre
       hashes compiled into the installing node's binary, so a tampered bundle cannot
       vouch for itself. Each release publishes one bundle per architecture, covered by
       the same signed <code>checksums.txt</code>.
+    </p>
+    <p>
+      A bundle install downloads nothing, and that includes distribution packages. Install
+      <code>uidmap</code> (Debian, Ubuntu) or <code>shadow-utils</code> (RHEL, Fedora) on
+      the node first, from your own mirror or media. Without it,
+      <code>kanea init --bundle</code> stops before unpacking anything and names the
+      package.
     </p>
     <p>
       The bundle covers Kanea's own components. Your workload images still come from a

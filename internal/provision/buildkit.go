@@ -34,7 +34,9 @@ const subIDCount = 65536
 // adduser hands out, so a node with ordinary users does not collide.
 const subIDBase = 200000
 
-// SetupBuildkit creates everything rootless buildkitd needs.
+// SetupBuildkit creates everything rootless buildkitd needs, except the
+// id-mapping tools: those are a distribution package, and EnsureIDMapTools
+// installs it before anything is downloaded.
 //
 // Idempotent: each step checks before acting, because this runs on every
 // `kanea install` and an operator re-running it must not end up with a second
@@ -94,15 +96,6 @@ func SetupBuildkit(ctx context.Context, l Layout, log *slog.Logger) error {
 		if err := os.Chmod(dir, 0o750); err != nil {
 			return fmt.Errorf("chmod %s: %w", dir, err)
 		}
-	}
-
-	if _, err := lookupTool("newuidmap"); err != nil {
-		// Not fatal: the binaries are installed and the unit is written, and
-		// an operator who installs uidmap afterwards gets a working daemon
-		// without re-running anything. Refusing here would fail an install
-		// over a package that takes ten seconds to add.
-		log.Warn("newuidmap is not on PATH; rootless buildkitd needs it",
-			"fix", "install the uidmap package (apt install uidmap / dnf install shadow-utils)")
 	}
 	return nil
 }
