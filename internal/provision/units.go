@@ -253,6 +253,11 @@ func heredoc(body string) string {
 }
 
 // Directories are the ones a running install needs that no artefact creates.
+//
+// The prefix and the receipts are here although installing an artefact creates
+// them: CreateDirectories sets the mode of a directory that already exists,
+// and that is what repairs a prefix an earlier install left at 0700 under a
+// root umask of 077 (PRD §5.2.12, v1.134). A parent comes before its child.
 func (l Layout) Directories() []struct {
 	Path string
 	Mode os.FileMode
@@ -261,7 +266,9 @@ func (l Layout) Directories() []struct {
 		Path string
 		Mode os.FileMode
 	}{
+		{l.Prefix, 0o755},
 		{l.BinDir(), 0o755},
+		{l.receiptDir(), 0o755},
 		{filepath.Join(l.ConfDir, "containerd"), 0o755},
 		{filepath.Join(l.DataDir, "containerd"), 0o710},
 		{l.RunDir, 0o710},
