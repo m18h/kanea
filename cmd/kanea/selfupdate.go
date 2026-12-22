@@ -321,6 +321,13 @@ func installOver(src, target string) error {
 			return fmt.Errorf("stage the new binary beside %s: %w (are you root?)", target, err)
 		}
 	}
+	// Explicitly, whichever way it was staged: the mode it was extracted or
+	// copied with was cut down by the umask, and a binary at 0700 is one the
+	// edge's unprivileged user cannot execute (PRD §5.2.12, v1.134).
+	if err := os.Chmod(staged, 0o755); err != nil { // #nosec G302; a binary every user runs
+		_ = os.Remove(staged) //nolint:errcheck // cleanup path
+		return fmt.Errorf("open the new binary to other users: %w", err)
+	}
 	if err := os.Rename(staged, target); err != nil {
 		_ = os.Remove(staged) //nolint:errcheck // cleanup path
 		return fmt.Errorf("install the new binary: %w", err)

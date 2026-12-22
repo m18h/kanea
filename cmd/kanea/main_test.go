@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/m18h/kanea/internal/jobspec"
@@ -17,6 +18,30 @@ func TestUsageListsAllCommands(t *testing.T) {
 	for _, c := range commands {
 		if !strings.Contains(out, c.name) {
 			t.Errorf("usage output missing command %q", c.name)
+		}
+	}
+}
+
+// The commands that install onto the host run under a umask of their own, and
+// no other command touches the caller's: an operator's `kanea ca export` is
+// written the way that operator's shell writes files.
+func TestInstallersRunUnderTheirOwnUmask(t *testing.T) {
+	restore := syscall.Umask(0o077)
+	defer syscall.Umask(restore)
+	// umaskAfter runs a command under 077 and reports the umask it left.
+	umaskAfter := func(args ...string) int {
+		syscall.Umask(0o077)
+		_ = run(args) //nolint:errcheck // -h and a bare `config` are errors; the umask is the subject
+		return syscall.Umask(0o077)
+	}
+	for name := range installers {
+		if got := umaskAfter(name, "-h"); got != installUmask {
+			t.Errorf("kanea %s ran under umask %04o, want %04o", name, got, installUmask)
+		}
+	}
+	for _, name := range []string{"version", "ca", "bundle"} {
+		if got := umaskAfter(name, "-h"); got != 0o077 {
+			t.Errorf("kanea %s changed the caller's umask to %04o", name, got)
 		}
 	}
 }

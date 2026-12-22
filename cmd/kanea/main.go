@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"syscall"
 	"text/tabwriter"
 )
 
@@ -98,6 +99,26 @@ func main() {
 // target's description instead.
 var aliases = map[string]string{"apply": "run", "rm": "remove"}
 
+// installers are the commands that put files on the host for other users to
+// read and run (PRD §5.2.12, v1.134): the build daemon's user executes what
+// `kanea install` unpacks, and the edge's user executes the binary `kanea
+// upgrade` replaces and reads the config `kanea init` writes.
+//
+// They run under installUmask, not the caller's. Under a root umask of 077
+// every 0755 and 0644 these commands asked for came out 0700 and 0600: an
+// install whose build daemon could not be executed, and an upgrade that took
+// the edge down by replacing its binary with one it could not run. A umask
+// only removes bits, so nothing they create closed (the master key at 0600,
+// the data directory at 0750) is opened by this.
+//
+// Every other command leaves the umask alone: `kanea ca export` and `kanea
+// bundle create` write the operator's own files, under the operator's umask.
+var installers = map[string]bool{"init": true, "install": true, "upgrade": true, "config": true}
+
+// installUmask is the one systemd runs the daemons under, so a file an
+// installer writes has the mode the same line would give it in kanead.
+const installUmask = 0o022
+
 func run(args []string) error {
 	if len(args) == 0 {
 		return printUsage(os.Stdout)
@@ -108,6 +129,9 @@ func run(args []string) error {
 	}
 	for _, c := range commands {
 		if c.name == name {
+			if installers[name] {
+				syscall.Umask(installUmask)
+			}
 			return c.run(args[1:])
 		}
 	}

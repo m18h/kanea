@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -302,6 +303,28 @@ func TestInstallOverIsAtomicAcrossFilesystemsByCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(target + ".next"); !os.IsNotExist(err) {
 		t.Fatal("the staging file was left behind")
+	}
+}
+
+// Under a root umask of 077 the staged binary is 0700 however it got there,
+// and installing it as it was replaced the edge's binary with one the edge's
+// user could not execute.
+func TestInstallOverOpensTheBinaryUnderARestrictiveUmask(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077))
+	dir := t.TempDir()
+	src := filepath.Join(dir, "staged")
+	target := filepath.Join(dir, "kanea")
+	if err := os.WriteFile(src, []byte("new"), 0o755); err != nil { // #nosec G306; a binary
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(src); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("the staged binary is %v, want the 0700 a umask of 077 leaves", fi.Mode())
+	}
+	if err := installOver(src, target); err != nil {
+		t.Fatalf("installOver: %v", err)
+	}
+	if fi, err := os.Stat(target); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("target mode = %v, want 0755", fi.Mode())
 	}
 }
 

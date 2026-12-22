@@ -417,6 +417,15 @@ sudo dnf install shadow-utils      # RHEL, Fedora</pre>
       <code>kanea-buildkit</code> starts by itself within a few seconds. Nothing else
       needs a restart.
     </p>
+    <p>
+      If the journal shows
+      <code>Failed at step EXEC spawning /usr/local/lib/kanea/bin/rootlesskit: Permission denied</code>
+      instead, the components were installed by a release before v0.45.4 while root's
+      umask was <code>077</code>, and <code>/usr/local/lib/kanea</code> is at mode 0700.
+      <code>kanea init</code> stops at this step on such a host. Run
+      <code>sudo kanea init</code> again with a current release: it opens the directory
+      and carries on from there.
+    </p>
 
     <h3 id="troubleshoot-edge-exec">kanea-edge keeps restarting with 203/EXEC, Permission denied</h3>
     <p>
@@ -438,6 +447,19 @@ sudo dnf install shadow-utils      # RHEL, Fedora</pre>
       It installs the binary at <code>/usr/local/bin/kanea</code>, rewrites both units and
       starts the edge. It keeps the key, the accounts and your settings. Run
       <code>kanea</code> from <code>/usr/local/bin</code> afterwards.
+    </p>
+    <p>
+      If the path in the journal is <code>/usr/local/bin/kanea</code> itself, and the edge
+      stopped during a <code>kanea upgrade</code>, the upgrade was run by v0.45.3 or
+      earlier while root's umask was <code>077</code>, and it installed the new binary at
+      mode 0700. <code>kanea doctor</code> reports the mode on its
+      <code>edge unit</code> line. Open it:
+    </p>
+    <pre class="plain">sudo chmod 0755 /usr/local/bin/kanea</pre>
+    <p>
+      The edge starts by itself within a few seconds. Then run
+      <code>sudo kanea upgrade</code> again to finish the upgrade; from v0.45.4 on, an
+      upgrade does not depend on the umask.
     </p>
 
     <h3 id="troubleshoot-buildctl">Builds fail with "buildctl": executable file not found in $PATH</h3>

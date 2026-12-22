@@ -177,6 +177,13 @@
       is already at <code>/usr/local/bin/kanea</code>, init stops before changing
       anything and prints the two ways out.
     </p>
+    <p>
+      Root's umask does not matter. <code>kanea init</code>, <code>kanea install</code>
+      and <code>kanea upgrade</code> run under a umask of <code>022</code> whatever the
+      shell's is, because the build daemon and the edge are unprivileged users that have
+      to execute what these commands install. Files that are meant to be closed, such as
+      the master key, are still created closed.
+    </p>
 
     <ol class="steps">
       <li>

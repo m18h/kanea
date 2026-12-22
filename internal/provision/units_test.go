@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -110,6 +111,34 @@ func TestWriteFilesInstallsWithTheRightModes(t *testing.T) {
 		}
 		if info.Mode().Perm() != f.Mode.Perm() {
 			t.Errorf("%s is mode %04o, want %04o", f.Path, info.Mode().Perm(), f.Mode.Perm())
+		}
+	}
+}
+
+// A prefix an install left at 0700 under a root umask of 077 is opened again
+// by the next one, and nothing it creates under that umask comes out closed:
+// the build daemon's unprivileged user has to reach the binaries inside.
+func TestCreateDirectoriesRepairsAPrefixClosedByTheUmask(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o077))
+	l := testLayout(t)
+	// What the earlier install left: MkdirAll's 0755, cut down to 0700.
+	if err := os.MkdirAll(l.receiptDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(l.Prefix); err != nil || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the prefix is %v, want the 0700 a umask of 077 leaves", info.Mode())
+	}
+	if err := l.CreateDirectories(); err != nil {
+		t.Fatalf("CreateDirectories: %v", err)
+	}
+	for _, path := range []string{l.Prefix, l.BinDir(), l.receiptDir()} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Errorf("%s: %v", path, err)
+			continue
+		}
+		if info.Mode().Perm() != 0o755 {
+			t.Errorf("%s is mode %04o, want 0755", path, info.Mode().Perm())
 		}
 	}
 }
