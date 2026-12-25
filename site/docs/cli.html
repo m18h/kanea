@@ -235,6 +235,12 @@
       binary is reported as that, with the binary's path.
     </p>
     <p>
+      Where <code>kanead</code>'s unit is installed, the <code>workload ceiling</code> line
+      shows the memory limit all allocs share and how it was worked out: the node's memory
+      less the reserve. It is a warning when the cgroup holds any other value, and the fix
+      is a restart of kanead, which leaves running allocs alone.
+    </p>
+    <p>
       A <code>/etc/kanea/kanea.hcl</code> that does not load is a failed check, and the other
       checks still run. A check that needs root is reported <code>SKIP</code>, and the run
       ends by saying how many were skipped. Warnings do not change the exit code.

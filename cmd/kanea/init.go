@@ -532,6 +532,9 @@ func runDoctor(args []string) error {
 		}, hostEdgeView()); r != nil {
 			results = append(results, *r)
 		}
+		if r := checkWorkloadCeiling(provision.DefaultUnitDir, hostWorkloadCeilingState); r != nil {
+			results = append(results, *r)
+		}
 	}
 	ok, skipped := renderCheckResults(o, results)
 	if skipped > 0 {

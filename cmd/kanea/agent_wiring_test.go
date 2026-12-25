@@ -7,6 +7,41 @@ import (
 	"testing"
 )
 
+// TestTheAgentAppliesTheWorkloadCeiling reads agent.go and asserts that kanead
+// puts the workload ceiling in force at start (PRD §5.2.11, v1.135).
+//
+// §5.2.11 specified the ceiling in v1.4, constraint #11 repeats it and the
+// slice unit says kanead sets it at startup. For 131 amendments nothing called
+// anything: the cgroup read `max` on every node, every test was green, and the
+// first to notice was someone reading /sys/fs/cgroup on a production node.
+// The function is tested where it lives; what no test of it can show is that
+// the daemon calls it.
+func TestTheAgentAppliesTheWorkloadCeiling(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "agent.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse agent.go: %v", err)
+	}
+	var applied bool
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "applyWorkloadCeiling" {
+			for _, arg := range call.Args {
+				if id, ok := arg.(*ast.Ident); ok && id.Name == "hostWorkloadCeiling" {
+					applied = true
+				}
+			}
+		}
+		return true
+	})
+	if !applied {
+		t.Error("agent.go never calls applyWorkloadCeiling(…, hostWorkloadCeiling): " +
+			"allocs with no declared limit are bounded only by the node's memory")
+	}
+}
+
 // TestTheAgentWiresEveryOptionalReconcilerDependency reads agent.go and asserts
 // that the reconciler.Config it builds populates the fields whose zero value
 // silently disables a documented feature.
