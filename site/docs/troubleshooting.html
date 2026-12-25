@@ -170,12 +170,26 @@ systemctl status kanea-workloads.slice   # every alloc as a child cgroup
 systemd-cgls kanea-workloads.slice       # the tree, one cgroup per alloc
 systemd-cgtop                            # live CPU and memory per slice</pre>
     <p>
-      kanead computes the ceiling at startup from the node's memory. Read both values from
-      the cgroup filesystem:
+      kanead sets the ceiling every time it starts: the node's memory less the floor. Read
+      both values from the cgroup filesystem:
     </p>
     <pre class="plain">cat /sys/fs/cgroup/kanea.slice/memory.min             # the floor
 cat /sys/fs/cgroup/kanea-workloads.slice/memory.max   # the ceiling
 cat /sys/fs/cgroup/kanea-workloads.slice/memory.current</pre>
+    <p>
+      <code>kanea doctor</code> shows the same on its <code>workload ceiling</code> line.
+      A ceiling of <code>max</code> means none is set, which is what every release before
+      v0.45.5 left: upgrade, or on v0.45.5 and later run
+      <code>sudo systemctl restart kanead</code>. Running allocs are not touched.
+    </p>
+    <p>
+      To move the ceiling, change the reserve: edit <code>MemoryMin</code> and
+      <code>MemoryLow</code> in <code>kanea.slice</code>, run
+      <code>sudo systemctl daemon-reload</code>, then restart kanead. Until the restart,
+      doctor names the stale value. <code>MemoryMax=</code> on the
+      <code>kanea-workloads.slice</code> unit and <code>systemctl set-property</code> do
+      not work: they act on a different cgroup from the one allocs run in.
+    </p>
     <p>
       Each alloc has its own cgroup one level down, at
       <code>/sys/fs/cgroup/kanea-workloads.slice/&lt;alloc&gt;/</code>, with

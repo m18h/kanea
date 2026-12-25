@@ -156,6 +156,11 @@ func runAgent(args []string) error {
 		}
 	}()
 
+	// The collective ceiling on every alloc (§5.2.11, v1.135), before the
+	// reconciler can start one: an alloc that declares no limit is bounded by
+	// this and nothing else.
+	applyWorkloadCeiling(logger, hostWorkloadCeiling)
+
 	if err := os.MkdirAll(s.logDir, 0o750); err != nil {
 		return fmt.Errorf("log dir: %w", err)
 	}
