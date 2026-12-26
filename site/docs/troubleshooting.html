@@ -204,8 +204,16 @@ cat /proc/$(systemctl show kanead -p MainPID --value)/oom_score_adj   # -900; an
       kanead sets the workloads' swap limit and their processes' scores every time it
       starts. The rest are lines in the systemd units, which <code>kanea upgrade</code>
       does not rewrite: on a node installed before v0.46.0, run
-      <code>sudo kanea init</code> once. It rewrites the units, reloads systemd and
-      restarts nothing.
+      <code>sudo kanea init</code> once. It rewrites the units, reloads systemd, checks
+      that systemd applied them to the running daemons, and restarts nothing.
+    </p>
+    <p>
+      If a unit says one value and its cgroup holds another
+      (<code>systemctl show kanead -p CPUWeight</code> against the
+      <code>cpu.weight</code> file above), systemd has loaded the setting and not applied
+      it. systemd 257 does this after a <code>daemon-reload</code>: the value arrives when
+      a unit of the slice next starts. <code>sudo kanea init</code> from v0.46.1 detects it
+      and applies the values without a restart; a restart of the unit does it too.
     </p>
     <p>
       On a node with swap, a workload that used to be swapped out at the ceiling is now

@@ -140,8 +140,9 @@ sudo kanea doctor</pre>
     </p>
     <p>
       The command does not regenerate the systemd units. When release notes say the units
-      changed, re-run <code>sudo kanea init</code>, which rewrites them and reloads
-      systemd. A <a href="install.html#install-init-idempotent">re-run of init</a> keeps
+      changed, re-run <code>sudo kanea init</code>, which rewrites them, reloads systemd
+      and checks that the running daemons hold the new values. A
+      <a href="install.html#install-init-idempotent">re-run of init</a> keeps
       the master key, the accounts, your settings and the memory reserve.
     </p>
     <p>

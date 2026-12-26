@@ -16,6 +16,7 @@ import (
 
 	"github.com/m18h/kanea/internal/api"
 	"github.com/m18h/kanea/internal/auth"
+	"github.com/m18h/kanea/internal/backup"
 )
 
 // fakeAdminAPI is the bootstrap's client seam, recording what was asked of it.
@@ -33,6 +34,13 @@ type fakeAdminAPI struct {
 	restarted          bool
 	// down makes Health fail until the runner starts kanead: a fresh node.
 	down bool
+	// settings is what GET /v1/settings answers; settingsErr fails it.
+	settings    api.SettingsResponse
+	settingsErr error
+}
+
+func (f *fakeAdminAPI) Settings(context.Context) (api.SettingsResponse, error) {
+	return f.settings, f.settingsErr
 }
 
 func (f *fakeAdminAPI) Health(context.Context) (api.Health, error) {
@@ -362,6 +370,68 @@ func TestInitSummaryVariants(t *testing.T) {
 	socketOnly.dashboard, socketOnly.admin = "", ""
 	if got := render(socketOnly); !strings.Contains(got, api.DefaultSocket) {
 		t.Errorf("socket-only summary does not name the socket:\n%s", got)
+	}
+}
+
+// apiHealthAt is a daemon answering with a listener at addr.
+func apiHealthAt(addr string) api.Health { return api.Health{Status: "ok", Listen: addr} }
+
+// The summary's backup line is a statement about this node, so it is made
+// only from what the daemon answered (v1.137). The owner's node, replicating
+// to a destination set in kanea.hcl, was told to configure one.
+func TestInitSummarySaysWhatItKnowsAboutBackups(t *testing.T) {
+	const reminder = "Configure a backup destination before you need one"
+	replicating := api.SettingsResponse{Backup: api.BackupSettingsView{
+		Source: "file", Status: &backup.Status{Sink: "file:///data/kanea"},
+	}}
+	cases := []struct {
+		name     string
+		settings api.SettingsResponse
+		err      error
+		want     string
+		never    []string
+	}{
+		{"a destination that is replicating", replicating, nil,
+			"Backups        replicating to file:///data/kanea", []string{reminder}},
+		{"a destination from the Store, not yet running",
+			api.SettingsResponse{Backup: api.BackupSettingsView{Source: "store"}}, nil,
+			"Backups        a destination is configured", []string{reminder}},
+		{"no destination", api.SettingsResponse{Backup: api.BackupSettingsView{Source: "none"}}, nil,
+			reminder, []string{"Backups  "}},
+		// Unknown is not "none": nothing is claimed either way.
+		{"a daemon that could not be asked", api.SettingsResponse{}, errors.New("503"),
+			"Kanea is running.", []string{reminder, "Backups  "}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeAdminAPI{
+				health: apiHealthAt("127.0.0.1:8600"), users: []auth.User{{Name: "michael", Role: auth.RoleAdmin}},
+				settings: tc.settings, settingsErr: tc.err,
+			}
+			var buf bytes.Buffer
+			err := bootstrapDaemon(&out{w: &buf}, bufio.NewReader(strings.NewReader("")),
+				testBootstrapOptions(fake, &recordingRunner{}))
+			if err != nil {
+				t.Fatalf("bootstrap: %v", err)
+			}
+			if !strings.Contains(buf.String(), tc.want) {
+				t.Errorf("summary is missing %q:\n%s", tc.want, buf.String())
+			}
+			for _, never := range tc.never {
+				if strings.Contains(buf.String(), never) {
+					t.Errorf("summary says %q:\n%s", never, buf.String())
+				}
+			}
+		})
+	}
+}
+
+// The dashboard line names the host the listener's certificate is good for.
+func TestInitSummaryNamesTheCertificatesDomain(t *testing.T) {
+	health := apiHealthAt("0.0.0.0:8600")
+	health.TLS, health.Domain = true, "kanea.example.com"
+	if got := dashboardFor(health); got != "https://kanea.example.com:8600" {
+		t.Errorf("dashboardFor = %q, want the certificate's name", got)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -193,6 +194,53 @@ func TestTLSListenerServesHTTPS(t *testing.T) {
 	}
 	if resp.TLS == nil {
 		t.Fatal("the connection was not TLS")
+	}
+}
+
+// The certificate's name is where a browser has to be sent, so the CLI needs
+// it (v1.137); it is also a hostname of this node, so it rides with the
+// listen address: for identified callers, and for nobody else (v1.105).
+func TestHealthNamesTheListenersDomainToIdentifiedCallersOnly(t *testing.T) {
+	const domain = "kanea.example.com"
+	var socket string
+	server, _ := newListenServer(t, func(cfg *api.ServerConfig) {
+		cfg.ListenDomain = domain
+		socket = cfg.Socket
+	})
+	if err := server.Listen(); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.Serve(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	// The unix socket is the local root of §13.1: the CLI's way in.
+	health, err := api.NewClient(socket).Health(context.Background())
+	if err != nil {
+		t.Fatalf("health over the socket: %v", err)
+	}
+	if health.Domain != domain {
+		t.Errorf("domain = %q over the socket, want %q", health.Domain, domain)
+	}
+
+	resp, err := http.Get("http://" + server.NetworkAddr() + api.PathHealth)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK || strings.Contains(string(body), domain) {
+		t.Errorf("an unidentified caller got status %d and body %s; want 200 with no domain in it", resp.StatusCode, body)
 	}
 }
 

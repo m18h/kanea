@@ -77,6 +77,11 @@ type Health struct {
 	// the socket, the local root of §13.1.
 	Listen string `json:"listen,omitempty"`
 	TLS    bool   `json:"tls,omitempty"`
+	// Domain is the name the listener's certificate carries
+	// (`bind.api_domain`), when it has one (v1.137): the host a browser must
+	// be sent to, because the certificate is good for no other. Identified
+	// callers only, as Listen is.
+	Domain string `json:"domain,omitempty"`
 	// PID, StartedAt and UptimeSeconds describe the process (v1.38). Both the
 	// start time and the elapsed seconds ride together so a client can render
 	// "up 41d 6h" without trusting its own clock to agree with the daemon's.

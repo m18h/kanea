@@ -757,6 +757,7 @@ func runAgent(args []string) error {
 		// (PRD §16.2, v1.120): the node's, like every other pull.
 		DebugImage: nodeCfg.DebugImage, DebugPullPolicy: pullPolicy,
 		Listen: apiL.addr, TLSCert: apiL.cert, TLSKey: apiL.key,
+		ListenDomain:      apiL.domain,
 		TLSGetCertificate: apiGetCert,
 		ListenPlaintext:   apiL.mode == nodeconfig.TLSPlaintext,
 		AuthConfigured:    configured, InsecureCookies: apiInsecureCookies,

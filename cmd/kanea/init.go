@@ -316,6 +316,7 @@ func runInit(args []string) error {
 		run: func(ctx context.Context, args ...string) error {
 			return systemctl(ctx, *timeout, args...)
 		},
+		cgroups: hostUnitCgroups(),
 	}); err != nil {
 		return err
 	}

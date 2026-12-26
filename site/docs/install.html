@@ -459,6 +459,14 @@ bind {
       when the run changed the certificate settings of a kanead that was already running.
       It never restarts the edge.
     </p>
+    <p>
+      A re-run also checks that systemd applied the units' cgroup settings (the memory
+      reserve, the swap limit, the CPU weights) to the daemons that are already running.
+      Some systemd versions load a changed setting on reload and apply it only when a
+      unit of the slice next starts; where init finds that, it starts one short-lived
+      unit in <code>kanea.slice</code> to make systemd apply them, and reports the
+      result. Nothing is restarted for it.
+    </p>
 
     <h3 id="install-init-flags">Useful init flags</h3>
     <p>
