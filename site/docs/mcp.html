@@ -262,7 +262,7 @@ sudo kanea token create --role admin  --expires-in 720h agent-deploy     # can d
           <tr><td><code>list_storage</code></td><td>read</td><td>Lists the volumes services declare and which services mount them.</td></tr>
           <tr><td><code>list_backups</code></td><td>read</td><td>Lists backup archives and reports whether replication is working.</td></tr>
           <tr><td><code>get_audit</code></td><td>read</td><td>Reads the audit log. The API allows this to admins only.</td></tr>
-          <tr><td><code>plan_spec</code></td><td>mutate</td><td>Parses a <a href="concepts.html#term-spec">spec</a> and reports what applying it would change. Changes nothing.</td></tr>
+          <tr><td><code>plan_spec</code></td><td>mutate</td><td>Parses a <a href="concepts.html#term-spec">spec</a> and reports what applying it would change, with the node's memory budget and the limits declared against it. Changes nothing.</td></tr>
           <tr><td><code>apply_spec</code></td><td>mutate</td><td>Applies a spec. Services it does not name are left alone.</td></tr>
           <tr><td><code>scale_service</code></td><td>mutate</td><td>Sets a service's replica count.</td></tr>
           <tr><td><code>restart_service</code></td><td>mutate</td><td>Rolls a service's containers through its update policy.</td></tr>

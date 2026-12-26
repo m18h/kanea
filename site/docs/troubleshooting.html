@@ -191,6 +191,35 @@ cat /sys/fs/cgroup/kanea-workloads.slice/memory.current</pre>
       not work: they act on a different cgroup from the one allocs run in.
     </p>
     <p>
+      Neither slice may use swap, the control plane's daemons run ahead of a build for
+      CPU, and a node out of memory kills builds first and the control plane last.
+      <code>kanea doctor</code> reports these on its <code>swap limit</code>,
+      <code>cpu priority</code> and <code>oom order</code> lines. The values behind them:
+    </p>
+    <pre class="plain">cat /sys/fs/cgroup/kanea.slice/memory.swap.max             # 0
+cat /sys/fs/cgroup/kanea-workloads.slice/memory.swap.max   # 0
+cat /sys/fs/cgroup/kanea.slice/kanead.service/cpu.weight   # 10000, and 100 for kanea-buildkit.service
+cat /proc/$(systemctl show kanead -p MainPID --value)/oom_score_adj   # -900; an alloc's processes read 0</pre>
+    <p>
+      kanead sets the workloads' swap limit and their processes' scores every time it
+      starts. The rest are lines in the systemd units, which <code>kanea upgrade</code>
+      does not rewrite: on a node installed before v0.46.0, run
+      <code>sudo kanea init</code> once. It rewrites the units, reloads systemd and
+      restarts nothing.
+    </p>
+    <p>
+      On a node with swap, a workload that used to be swapped out at the ceiling is now
+      killed there, and <code>kanea describe</code> says
+      <code>OOMKilled: out of memory under the node's workload ceiling</code>. Give the
+      service a <code>resources.memory</code> it fits in, or the node more memory.
+    </p>
+    <p>
+      <code>kanea run</code> refuses a service whose <code>resources.memory</code> is
+      above the node's workload budget, because the ceiling would stop the alloc before
+      that limit could. <code>kanea plan</code> prints the budget. Lower the limit or
+      omit it.
+    </p>
+    <p>
       Each alloc has its own cgroup one level down, at
       <code>/sys/fs/cgroup/kanea-workloads.slice/&lt;alloc&gt;/</code>, with
       <code>memory.max</code>, <code>memory.current</code> and <code>cpu.max</code>. A

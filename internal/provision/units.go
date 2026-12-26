@@ -95,10 +95,31 @@ func AdoptedContainerdDropIn(unitDir string) ConfigFile {
 			# #11 that a runaway workload cannot take the runtime with it.
 			[Service]
 			Slice=kanea.slice
+			CPUWeight=` + ControlPlaneCPUWeight + `
 			OOMScoreAdjust=-900
 		`),
 	}
 }
+
+// ControlPlaneCPUWeight is the `CPUWeight` of kanead, kanea-edge and
+// containerd (PRD §5.2.11, v1.136), against the default of 100 the build
+// daemon keeps beside them in kanea.slice.
+//
+// On the three daemons and deliberately not on the slice, where §5.2.11 had
+// it until v1.136. A slice's weight is the weight of everything in it, and
+// buildkitd is in it for the memory floor: with 10000 on kanea.slice a build
+// took 16.5 of a 17-core node's CPUs and left the workloads 0.5. Inside the
+// slice the weight does what the line was for, the control plane ahead of a
+// build, and the slice still meets the workloads as an equal.
+const ControlPlaneCPUWeight = "10000"
+
+// BuildOOMScoreAdjust is the build daemon's `OOMScoreAdjust` (PRD §5.2.11,
+// v1.136), which its build steps inherit: the first thing a global
+// out-of-memory kill takes. A build that is killed fails and is run again; a
+// workload that is killed in its place is an outage. It was -500 while
+// workloads sat at -899, and left there it would have ranked a runaway build
+// above every workload the moment they moved to 0.
+const BuildOOMScoreAdjust = "500"
 
 // WriteFiles installs the rendered files.
 func WriteFiles(files []ConfigFile) error {
@@ -164,6 +185,8 @@ func (l Layout) containerdUnit() string {
 		Restart=always
 		RestartSec=5s
 		Slice=kanea.slice
+		# Ahead of a build for CPU, inside the slice (PRD §5.2.11, v1.136).
+		CPUWeight=` + ControlPlaneCPUWeight + `
 
 		# The control plane's floor reaches containerd because the unit is ours
 		# to write (PRD §5.2.11, constraint #11).
@@ -220,7 +243,12 @@ func (l Layout) buildkitUnit() string {
 		# Build isolation is collective, not per build (§10.2): one cap on the
 		# unit, and a second concurrent build shares the first's budget. That is
 		# why the runner serialises and refuses when full rather than blocking.
-		OOMScoreAdjust=-500
+		#
+		# No CPUWeight: a build keeps the default of 100 beside daemons that
+		# carry more. And a build is the first thing a node out of memory
+		# gives up (PRD §5.2.11, v1.136): a killed build is run again, a
+		# killed workload is an outage.
+		OOMScoreAdjust=` + BuildOOMScoreAdjust + `
 
 		[Install]
 		WantedBy=multi-user.target

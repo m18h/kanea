@@ -117,10 +117,9 @@ func ApplyWorkloadCeiling(cgroupRoot, procRoot string) (c WorkloadCeiling, chang
 	if err != nil || c.InForce() {
 		return c, false, err
 	}
-	dir := filepath.Join(cgroupRoot, WorkloadSlice)
-	// #nosec G301: a cgroup directory; the kernel sets its mode, not this call
-	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-		return c, false, fmt.Errorf("create the workload cgroup: %w", err)
+	dir, err := ensureWorkloadCgroup(cgroupRoot)
+	if err != nil {
+		return c, false, err
 	}
 	path := filepath.Join(dir, "memory.max")
 	// #nosec G306: a cgroup interface file; the mode is the kernel's
@@ -138,29 +137,129 @@ func ApplyWorkloadCeiling(cgroupRoot, procRoot string) (c WorkloadCeiling, chang
 	return c, true, nil
 }
 
+// ensureWorkloadCgroup creates the workload cgroup when no alloc has run
+// since boot, and returns its path.
+func ensureWorkloadCgroup(cgroupRoot string) (string, error) {
+	dir := filepath.Join(cgroupRoot, WorkloadSlice)
+	// #nosec G301: a cgroup directory; the kernel sets its mode, not this call
+	if err := os.Mkdir(dir, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", fmt.Errorf("create the workload cgroup: %w", err)
+	}
+	return dir, nil
+}
+
+// The swap limit (PRD §5.2.11, v1.136).
+//
+// `memory.max` counts RAM. On a node with swap, a cgroup at its ceiling is
+// pushed to swap before anything in it is killed, so the ceiling bounds what
+// workloads hold in RAM and not what they hold. `memory.swap.max = 0` closes
+// that: the reserve is RAM, and so is the budget.
+//
+// The two slices get it from different hands for the reason the ceiling
+// does. systemd manages kanea.slice, so `MemorySwapMax=0` in the unit is what
+// holds there; the workload cgroup is runc's, so kanead writes the file.
+
+// ErrNoSwapControl reports a cgroup with no `memory.swap.max`: a kernel built
+// or booted without swap accounting. Whether that matters is the caller's to
+// say, because on a node with no swap there is nothing to limit.
+var ErrNoSwapControl = errors.New("the kernel offers no memory.swap.max for this cgroup")
+
+// SwapBarred reports whether the cgroup's processes are barred from swap:
+// its `memory.swap.max` holds 0. present is false when the cgroup does not
+// exist, which is not an answer either way.
+func SwapBarred(cgroupRoot, cgroup string) (barred, present bool, err error) {
+	dir := filepath.Join(cgroupRoot, cgroup)
+	if _, err := os.Stat(dir); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("read the swap limit: %w", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "memory.swap.max")) // #nosec G304: a cgroup interface file under the given root
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, true, ErrNoSwapControl
+	case err != nil:
+		return false, true, fmt.Errorf("read the swap limit: %w", err)
+	}
+	return strings.TrimSpace(string(raw)) == "0", true, nil
+}
+
+// ApplyWorkloadSwapLimit bars the workload cgroup from swap and reports
+// whether it had to write. Like the ceiling it is read back, and a cgroup
+// that already holds 0 is left alone.
+//
+// It evicts nothing: pages already in swap stay there until they are read
+// back, and from then on the cgroup's anonymous memory stays in RAM.
+func ApplyWorkloadSwapLimit(cgroupRoot string) (changed bool, err error) {
+	if _, err := ensureWorkloadCgroup(cgroupRoot); err != nil {
+		return false, err
+	}
+	barred, _, err := SwapBarred(cgroupRoot, WorkloadSlice)
+	if err != nil || barred {
+		return false, err
+	}
+	path := filepath.Join(cgroupRoot, WorkloadSlice, "memory.swap.max")
+	// #nosec G306: a cgroup interface file; the mode is the kernel's
+	if err := os.WriteFile(path, []byte("0"), 0o644); err != nil {
+		return false, fmt.Errorf("write the swap limit: %w", err)
+	}
+	barred, _, err = SwapBarred(cgroupRoot, WorkloadSlice)
+	if err != nil {
+		return false, err
+	}
+	if !barred {
+		return false, fmt.Errorf("wrote 0 to %s and it did not take", path)
+	}
+	return true, nil
+}
+
+// SwapTotal reads `SwapTotal` from /proc/meminfo, in bytes. Zero is a node
+// with no swap, which is an answer and not an error.
+func SwapTotal(procRoot string) (uint64, error) {
+	kib, err := meminfoKiB(procRoot, "SwapTotal")
+	if err != nil {
+		return 0, fmt.Errorf("read the node's swap: %w", err)
+	}
+	return kib * 1024, nil
+}
+
 // memTotal reads `MemTotal` from /proc/meminfo, in bytes.
-func memTotal(procRoot string) (total uint64, err error) {
+func memTotal(procRoot string) (uint64, error) {
+	kib, err := meminfoKiB(procRoot, "MemTotal")
+	if err != nil {
+		return 0, fmt.Errorf("read the node's memory: %w", err)
+	}
+	if kib == 0 {
+		return 0, fmt.Errorf("read the node's memory: MemTotal is 0 in %s", filepath.Join(procRoot, "meminfo"))
+	}
+	return kib * 1024, nil
+}
+
+// meminfoKiB reads one field of /proc/meminfo, in the kibibytes it is
+// written in.
+func meminfoKiB(procRoot, field string) (kib uint64, err error) {
 	path := filepath.Join(procRoot, "meminfo")
 	file, err := os.Open(path) // #nosec G304: procfs, or a test fixture
 	if err != nil {
-		return 0, fmt.Errorf("read the node's memory: %w", err)
+		return 0, err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
 
 	scanner := bufio.NewScanner(io.LimitReader(file, maxMeminfo))
 	for scanner.Scan() {
-		value, found := strings.CutPrefix(scanner.Text(), "MemTotal:")
+		value, found := strings.CutPrefix(scanner.Text(), field+":")
 		if !found {
 			continue
 		}
 		kib, err := strconv.ParseUint(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "kB")), 10, 64)
-		if err != nil || kib == 0 {
-			break
+		if err != nil {
+			return 0, fmt.Errorf("%s holds %q for %s", path, strings.TrimSpace(value), field)
 		}
-		return kib * 1024, nil
+		return kib, nil
 	}
 	if err := scanner.Err(); err != nil {
-		return 0, fmt.Errorf("read the node's memory: %w", err)
+		return 0, err
 	}
-	return 0, fmt.Errorf("read the node's memory: no MemTotal in %s", path)
+	return 0, fmt.Errorf("no %s in %s", field, path)
 }

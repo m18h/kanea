@@ -160,6 +160,12 @@ func runAgent(args []string) error {
 	// reconciler can start one: an alloc that declares no limit is bounded by
 	// this and nothing else.
 	applyWorkloadCeiling(logger, hostWorkloadCeiling)
+	// The two other lines of that layout that are kanead's (v1.136), here
+	// for the same reason: the workloads' swap limit sits on a cgroup systemd
+	// does not manage, and an alloc created before the spec named an OOM
+	// score still runs at the shim's.
+	applyWorkloadSwapLimit(logger, hostWorkloadSwapLimit, hostSwapTotal)
+	rescoreWorkloads(logger, hostRescoreWorkloads)
 
 	if err := os.MkdirAll(s.logDir, 0o750); err != nil {
 		return fmt.Errorf("log dir: %w", err)
@@ -608,6 +614,7 @@ func runAgent(args []string) error {
 		notify:     notify,
 		emit:       notifier.Publish,
 		note:       rec.NoteDeploy,
+		budget:     hostWorkloadCeilingState,
 	}, logger)
 	if err != nil {
 		return err
@@ -726,6 +733,10 @@ func runAgent(args []string) error {
 		// The certificate list and the manual renewal (PRD v1.116, §7.3).
 		Certs:        certificateManager(certs),
 		PublishPorts: portPolicy,
+		// The workload budget a declared memory limit is checked against, and
+		// the one `kanea plan` shows (PRD §5.2.11, v1.136). The same reading
+		// the ceiling is applied from, so the two cannot name different numbers.
+		MemoryBudget: hostWorkloadCeilingState,
 		NodeVars:     nodeCfg.Variables,
 		OIDC:         provider, Sessions: users,
 		Metrics: metrics, EdgeMetrics: edgeExposition,

@@ -13,6 +13,7 @@ import (
 	"github.com/m18h/kanea/internal/jobspec"
 	"github.com/m18h/kanea/internal/notify"
 	"github.com/m18h/kanea/internal/reconciler"
+	"github.com/m18h/kanea/internal/runtime"
 	"github.com/m18h/kanea/internal/store"
 )
 
@@ -54,6 +55,9 @@ type pipelineSettings struct {
 	emit    func(notify.Event)
 	// note tells the reconciler a deploy came from a build (PRD v1.125).
 	note func(project, service, text string)
+	// budget reads the workload ceiling a synced spec's memory limits are
+	// checked against (PRD §5.2.11, v1.136). Nil is an unknown budget.
+	budget func() (runtime.WorkloadCeiling, error)
 }
 
 // buildPipelines assembles the pipeline stack.
@@ -144,7 +148,7 @@ func buildPipelines(cfg pipelineSettings, logger *slog.Logger) (*gitops.Service,
 		Queue:    queue,
 		Syncer:   gitops.NewSyncer(gitops.SyncerConfig{Secrets: cfg.secrets, Logger: logger}),
 		Webhooks: gitops.NewWebhooks(gitops.WebhooksConfig{Secrets: cfg.secrets}),
-		Applier:  storeApplier{store: cfg.store, notify: cfg.notify, log: logger},
+		Applier:  storeApplier{store: cfg.store, notify: cfg.notify, budget: cfg.budget, log: logger},
 		// The same options `kanea deploy` parses with, so a spec means the same
 		// thing whether it arrives over the API or out of a repository.
 		SpecOptions: jobspec.Options{BaseDomain: cfg.baseDomain, NodeVars: cfg.nodeVars},
@@ -242,7 +246,40 @@ func syncOne(ctx context.Context, svc *gitops.Service, project, why string, logg
 type storeApplier struct {
 	store  store.Store
 	notify chan<- struct{}
+	// budget is §5.2.11's admission (v1.136). It is here as well as in the
+	// API's apply because a sync writes the Store directly: a refusal made
+	// only in applyServices is one a repository walks around.
+	budget func() (runtime.WorkloadCeiling, error)
 	log    *slog.Logger
+}
+
+// admit refuses a synced spec that the API's apply would refuse, with the
+// same rule and the same words (reconciler.MemoryBudget): a per-alloc memory
+// limit above the node's workload budget, unless the stored record already
+// declares one at least as large. The budget is read once, and only when a
+// service declares a limit.
+func (a storeApplier) admit(ctx context.Context, desired []reconciler.Desired) error {
+	var (
+		budget reconciler.MemoryBudget
+		read   bool
+	)
+	for _, d := range desired {
+		if d.Resources.MemoryBytes <= 0 {
+			continue
+		}
+		if !read {
+			budget, read = reconciler.MemoryBudgetFrom(a.budget), true
+		}
+		var stored *reconciler.Desired
+		if current, _, err := store.GetValue[reconciler.Desired](
+			ctx, a.store, store.KindService, d.Project+"/"+d.Service); err == nil {
+			stored = &current
+		}
+		if err := budget.Check(d, stored); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Apply writes every service in the synced spec as one batch.
@@ -255,6 +292,9 @@ type storeApplier struct {
 func (a storeApplier) Apply(ctx context.Context, spec *jobspec.Spec) ([]string, error) {
 	desired, err := toDesired(spec)
 	if err != nil {
+		return nil, err
+	}
+	if err := a.admit(ctx, desired); err != nil {
 		return nil, err
 	}
 

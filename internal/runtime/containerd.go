@@ -685,6 +685,9 @@ func (d *containerdDriver) Exec(ctx context.Context, project, id string, cmd []s
 	process := *spec.Process
 	process.Args = cmd
 	process.Terminal = false
+	// The score is in the spec of an alloc created since v1.136 and missing
+	// from an older one, where an exec would inherit the shim's.
+	process.OOMScoreAdj = workloadOOMScore()
 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -886,6 +889,7 @@ func (d *containerdDriver) ExecStream(
 	process := *spec.Process
 	process.Args = opts.Command
 	process.Terminal = opts.TTY
+	process.OOMScoreAdj = workloadOOMScore()
 	if opts.User != "" {
 		// Deliberately narrow: a numeric uid only. Resolving a name would mean
 		// reading the container's /etc/passwd from the host, and a

@@ -123,6 +123,20 @@ func TestSeccompAllowancesFollowTheDeclaredCapabilities(t *testing.T) {
 	}
 }
 
+// An alloc names its OOM score (PRD §5.2.11, v1.136). An unnamed one is the
+// shim's, one above containerd's -900: every workload as protected from the
+// global OOM killer as the control plane, which is how a node out of memory
+// came to kill SSH sessions first.
+func TestAnAllocNamesItsOOMScore(t *testing.T) {
+	s := buildSpec(t, validAlloc())
+	if s.Process.OOMScoreAdj == nil {
+		t.Fatal("the spec names no oom_score_adj: the alloc inherits the shim's")
+	}
+	if got := *s.Process.OOMScoreAdj; got != WorkloadOOMScoreAdj {
+		t.Errorf("oom_score_adj = %d, want %d", got, WorkloadOOMScoreAdj)
+	}
+}
+
 func TestHardeningDefaultsAreApplied(t *testing.T) {
 	// AGENTS.md constraint #6 / PRD §14 A05. These are not configurable, so the
 	// test asserts them unconditionally.

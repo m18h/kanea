@@ -285,8 +285,16 @@ func runInit(args []string) error {
 		if err := binary.place(o, hostEdgeView()); err != nil {
 			return err
 		}
+		// A re-run is how a node picks up what a newer release writes into
+		// the units, so it must not undo what an operator wrote into them:
+		// the reserve already in kanea.slice stands unless --reserve was
+		// typed. Without this a re-run reset a raised floor to the default.
+		floor := *reserve
+		if kept := installedReserve(*unitDir); kept != "" && !explicit["reserve"] {
+			floor = kept
+		}
 		if err := writeUnits(o, unitOptions{
-			dir: *unitDir, reserve: *reserve, binary: binary.path, prefix: *prefix,
+			dir: *unitDir, reserve: floor, binary: binary.path, prefix: *prefix,
 		}); err != nil {
 			return err
 		}
@@ -535,6 +543,7 @@ func runDoctor(args []string) error {
 		if r := checkWorkloadCeiling(provision.DefaultUnitDir, hostWorkloadCeilingState); r != nil {
 			results = append(results, *r)
 		}
+		results = append(results, checkIsolation(provision.DefaultUnitDir, hostIsolationProbe())...)
 	}
 	ok, skipped := renderCheckResults(o, results)
 	if skipped > 0 {

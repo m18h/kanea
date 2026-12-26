@@ -465,17 +465,34 @@ External:  containerd  ·  buildkitd  ·  Linux kernel (eBPF, cgroups v2, netfil
 ├── kanea.slice                # kanead, kanea-edge (+ containerd and buildkitd, via their own units)
 │     memory.min      = system_reserve_memory     # kernel-protected floor (default 256 MiB; build nodes raise it)
 │     memory.swap.max = 0                         # the floor is RAM, not swap
-│     cpu.weight      = 10000
-│     OOMScoreAdjust  = -900                      # the global OOM killer picks workloads first
+│     cpu.weight      = 100                       # the slice meets the workloads as an equal
+│     ├── kanead, kanea-edge, containerd
+│     │     cpu.weight     = 10000                # ahead of a build, inside the slice
+│     │     OOMScoreAdjust = -900 (edge -800)     # the last things a node out of memory gives up
+│     └── buildkitd
+│           cpu.weight     = 100
+│           OOMScoreAdjust = 500                  # the first: a killed build is run again
 └── kanea-workloads.slice      # every alloc lives under this one parent
       memory.max      = total RAM − system_reserve_memory
-      memory.swap.max = 0
+      memory.swap.max = 0                         # workloads cannot leave the ceiling for swap
       cpu.weight      = 100
-      └── per-alloc: memory.max · cpu.max · pids.max from the spec's resources block</pre>
+      └── per-alloc: memory.max · cpu.max · pids.max from the spec's resources block
+            oom_score_adj = 0                     # the kernel's default: killed before the control plane</pre>
 
     <p>
       The reserve is the <code>--reserve</code> flag of <code>kanea init</code>, which
-      writes it into <code>kanea.slice</code>.
+      writes it into <code>kanea.slice</code>. A re-run of init keeps the reserve that is
+      already there unless you pass the flag again.
+    </p>
+    <p>
+      The CPU weight is on the three daemons and not on the slice. The build daemon
+      shares the slice for the memory floor, so a weight on the slice would be a weight
+      on every build. Under contention the control plane runs ahead of a build, and a
+      build and the workloads share the node about evenly.
+    </p>
+    <p>
+      When the whole node runs out of memory, the kernel kills builds first, then
+      workloads and the host's ordinary processes by size, and the control plane last.
     </p>
     <div class="callout">
       <b class="label">"Memory lock" means guarantee, not mlock</b>
@@ -500,9 +517,12 @@ External:  containerd  ·  buildkitd  ·  Linux kernel (eBPF, cgroups v2, netfil
       256, and <code>resources { pids = 2048 }</code> declares a different value.
     </p>
     <p>
-      Declared resources are also the admission units. <code>kanea plan</code> renders
-      the workload budget, and apply refuses a total above it unless the operator has
-      enabled oversubscription.
+      The workload budget is that ceiling: the node's memory less the reserve.
+      <code>kanea plan</code> prints it under every plan, with the total the node's
+      services would declare after the apply. A declared limit is a cap, not a
+      reservation, so the total may be several times the budget and is not refused. What
+      is refused is a single alloc whose own <code>resources.memory</code> is above the
+      budget: the ceiling would stop it first, so that limit could never apply.
     </p>
 
     <h2 id="arch-metrics">Metrics and autoscaling</h2>

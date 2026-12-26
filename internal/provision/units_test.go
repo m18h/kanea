@@ -46,6 +46,48 @@ func TestEveryUnitJoinsKaneaSlice(t *testing.T) {
 	}
 }
 
+// hasDirective reports a unit line, as distinct from a comment that names it.
+func hasDirective(body, directive string) bool {
+	for _, line := range strings.Split(body, "\n") {
+		if strings.TrimSpace(line) == directive {
+			return true
+		}
+	}
+	return false
+}
+
+// The CPU weight is on the daemons and never on the build (PRD §5.2.11,
+// v1.136): buildkitd shares kanea.slice with them for the memory floor, and
+// the weight is what puts the control plane ahead of it there.
+func TestTheBuildDaemonDoesNotCarryTheControlPlanesWeight(t *testing.T) {
+	units := renderAllUnits(t)
+	if !hasDirective(units["kanea-containerd.service"], "CPUWeight="+ControlPlaneCPUWeight) {
+		t.Errorf("kanea-containerd.service does not carry CPUWeight=%s", ControlPlaneCPUWeight)
+	}
+	for _, line := range strings.Split(units["kanea-buildkit.service"], "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "CPUWeight=") {
+			t.Errorf("kanea-buildkit.service sets %q: a build must keep the default weight", strings.TrimSpace(line))
+		}
+	}
+	dropIn := AdoptedContainerdDropIn(t.TempDir()).Body
+	if !hasDirective(dropIn, "CPUWeight="+ControlPlaneCPUWeight) {
+		t.Errorf("the adopted containerd's drop-in does not carry the weight:\n%s", dropIn)
+	}
+}
+
+// A build is the first thing a node out of memory gives up. The daemon's
+// score is inherited by every build step, and a negative one would rank a
+// runaway build above the workloads, which run at 0.
+func TestTheBuildDaemonIsTheFirstToGo(t *testing.T) {
+	unit := renderAllUnits(t)["kanea-buildkit.service"]
+	if !hasDirective(unit, "OOMScoreAdjust="+BuildOOMScoreAdjust) {
+		t.Fatalf("kanea-buildkit.service does not set OOMScoreAdjust=%s:\n%s", BuildOOMScoreAdjust, unit)
+	}
+	if strings.HasPrefix(BuildOOMScoreAdjust, "-") || BuildOOMScoreAdjust == "0" {
+		t.Errorf("the build daemon's score is %s; it has to be above a workload's 0", BuildOOMScoreAdjust)
+	}
+}
+
 // The socket must not be the distribution's. A node that ran Docker yesterday
 // runs it tomorrow.
 func TestContainerdUsesKaneasOwnPaths(t *testing.T) {
