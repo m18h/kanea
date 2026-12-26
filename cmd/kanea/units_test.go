@@ -375,19 +375,23 @@ func TestDashboardURLIsSomethingABrowserCanUse(t *testing.T) {
 	// A wildcard bind is not an address anyone can visit, and printing it is
 	// how `kanea ui` becomes a command whose output does not work.
 	cases := map[string]struct {
-		listen string
-		secure bool
-		want   string
+		listen, domain string
+		secure         bool
+		want           string
 	}{
-		"wildcard port only": {":8600", false, "http://localhost:8600"},
-		"all interfaces":     {"0.0.0.0:8600", false, "http://localhost:8600"},
-		"all v6 interfaces":  {"[::]:8600", true, "https://localhost:8600"},
-		"a real address":     {"10.0.0.5:8600", true, "https://10.0.0.5:8600"},
+		"wildcard port only": {":8600", "", false, "http://localhost:8600"},
+		"all interfaces":     {"0.0.0.0:8600", "", false, "http://localhost:8600"},
+		"all v6 interfaces":  {"[::]:8600", "", true, "https://localhost:8600"},
+		"a real address":     {"10.0.0.5:8600", "", true, "https://10.0.0.5:8600"},
+		// The certificate names the domain, so localhost is a URL the
+		// browser refuses: the owner's node printed exactly that.
+		"a wildcard bind with a certificate name": {"0.0.0.0:8600", "kanea.example.com", true, "https://kanea.example.com:8600"},
+		"a real address with a certificate name":  {"203.0.113.5:8443", "kanea.example.com", true, "https://kanea.example.com:8443"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if got := dashboardURL(tc.listen, tc.secure); got != tc.want {
-				t.Errorf("dashboardURL(%q, %v) = %q, want %q", tc.listen, tc.secure, got, tc.want)
+			if got := dashboardURL(tc.listen, tc.domain, tc.secure); got != tc.want {
+				t.Errorf("dashboardURL(%q, %q, %v) = %q, want %q", tc.listen, tc.domain, tc.secure, got, tc.want)
 			}
 		})
 	}

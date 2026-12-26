@@ -205,6 +205,11 @@ type ServerConfig struct {
 	// Empty means the unix socket is the only way in, which is the default and
 	// the only configuration that needs no further decisions.
 	Listen string
+	// ListenDomain is the name the listener's certificate carries
+	// (`bind.api_domain`), reported by /v1/health so `kanea ui` and init's
+	// summary print a URL the certificate is valid for (v1.137). Empty for a
+	// listener with no declared name.
+	ListenDomain string
 	// TLSCert and TLSKey are the listener's certificate. Required for anything
 	// beyond loopback: see listenNetwork.
 	TLSCert string
@@ -315,6 +320,7 @@ type Server struct {
 	insecureCookies bool
 
 	listenAddr      string
+	listenDomain    string
 	authConfigured  bool
 	tls             *tls.Config
 	listenPlaintext bool
@@ -448,7 +454,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		limiter: ratelimit.New(cfg.RateLimitBuckets, cfg.Now),
 		now:     now, started: now(), pid: os.Getpid(),
 		publicLimit: publicLimit, authLimit: authLimit,
-		listenAddr: cfg.Listen, authConfigured: cfg.AuthConfigured, tls: tlsConfig,
+		listenAddr: cfg.Listen, listenDomain: cfg.ListenDomain,
+		authConfigured: cfg.AuthConfigured, tls: tlsConfig,
 		listenPlaintext: cfg.ListenPlaintext,
 		store:           cfg.Store, log: cfg.Logger, socket: cfg.Socket,
 		version: cfg.Version, logDir: cfg.LogDir, notify: cfg.Notify,
@@ -950,6 +957,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		health.StoreIndex = index
 		health.WSConnections = s.ws.count()
 		health.Listen, health.TLS = s.listenAddr, s.tls != nil
+		if s.listenAddr != "" {
+			health.Domain = s.listenDomain
+		}
 		health.PID, health.StartedAt = s.pid, s.started
 		health.UptimeSeconds = int64(s.now().Sub(s.started) / time.Second)
 	}

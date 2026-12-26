@@ -801,6 +801,8 @@ kanea debug --image busybox:1.36 shop/web -- ls /proc/1/root/etc</pre>
     </table></div>
     <p>
       When kanead has no network listener there is no URL to print, and the command says so.
+      When the listener's certificate names <code>bind.api_domain</code>, the URL uses that
+      name: it is the only host the certificate is valid for.
       <a href="dashboard.html#arch-dashboard">Reach the dashboard</a> covers the listener.
     </p>
 

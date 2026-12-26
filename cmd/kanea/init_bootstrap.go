@@ -36,6 +36,7 @@ type adminAPI interface {
 	Health(ctx context.Context) (api.Health, error)
 	Users(ctx context.Context) ([]auth.User, error)
 	PutUser(ctx context.Context, name, password string, role auth.Role) error
+	Settings(ctx context.Context) (api.SettingsResponse, error)
 }
 
 // systemdAvailable reports whether this host can be asked to start units at
@@ -274,6 +275,9 @@ type bootstrapOptions struct {
 	certsChanged bool
 	client       adminAPI
 	run          func(ctx context.Context, args ...string) error
+	// cgroups makes the running units hold the cgroup lines this run wrote
+	// (v1.137). Nil skips the step, which is a test's choice and never init's.
+	cgroups *unitCgroups
 }
 
 // bootstrapDaemon starts kanead, creates the first admin over the socket,
@@ -388,8 +392,14 @@ func bootstrapDaemon(o *out, reader *bufio.Reader, opts bootstrapOptions) error 
 	if err := startEdge(ctx, o, opts.run); err != nil {
 		return err
 	}
+	// After every unit is up, so each has a cgroup to compare: a unit this
+	// run started was realized with the values it was started under.
+	if opts.cgroups != nil {
+		opts.cgroups.settle(ctx, o)
+	}
 
 	initSummary(o, summaryInfo{
+		backup:          backupFor(ctx, opts.client),
 		dashboard:       dashboardFor(health),
 		admin:           adminName,
 		accountsExisted: !created,
@@ -431,7 +441,33 @@ func dashboardFor(health api.Health) string {
 	if health.Listen == "" {
 		return ""
 	}
-	return dashboardURL(health.Listen, health.TLS)
+	return dashboardURL(health.Listen, health.Domain, health.TLS)
+}
+
+// backupSummary is what the summary knows about this node's backups. The
+// zero value is "could not be asked", which is not "none configured": the
+// summary says nothing rather than tell a node with a destination to
+// configure one.
+type backupSummary struct {
+	known bool
+	// configured is a destination from either source, kanea.hcl or the
+	// Store. sink is where replication is writing, once it runs.
+	configured bool
+	sink       string
+}
+
+// backupFor asks the daemon, because a destination can live in the Store
+// where kanea.hcl does not show it.
+func backupFor(ctx context.Context, client adminAPI) backupSummary {
+	resp, err := client.Settings(ctx)
+	if err != nil {
+		return backupSummary{}
+	}
+	s := backupSummary{known: true, configured: resp.Backup.Source != "" && resp.Backup.Source != "none"}
+	if resp.Backup.Status != nil {
+		s.sink = resp.Backup.Status.Sink
+	}
+	return s
 }
 
 // dnsAddrFor is the internal resolver's address: the node CIDR's .1, exactly
@@ -455,6 +491,7 @@ type summaryInfo struct {
 	nodeCIDR, clusterCIDR, serviceCIDR    string
 	nodeCIDR6, clusterCIDR6, serviceCIDR6 string
 	certs                                 certSummary
+	backup                                backupSummary
 }
 
 // initSummary is a pure renderer over summaryInfo, so a test can pin every
@@ -479,6 +516,12 @@ func initSummary(o *out, s summaryInfo) {
 		o.printf("  Internal DNS   %s   (allocs resolve <service>.<project> here)\n", s.dnsAddr)
 	}
 	s.certs.render(o)
+	switch {
+	case s.backup.configured && s.backup.sink != "":
+		o.printf("  Backups        replicating to %s\n", s.backup.sink)
+	case s.backup.configured:
+		o.println("  Backups        a destination is configured; `kanea backup list` says how replication is doing")
+	}
 	o.println()
 	o.println("  Addressing")
 	o.printf("    node CIDR      %-18s this node's allocs\n", s.nodeCIDR)
@@ -492,5 +535,9 @@ func initSummary(o *out, s summaryInfo) {
 	o.println()
 	o.println("Deploy something:  kanea run <spec.hcl>")
 	o.println("CLI without sudo:  sudo usermod -aG kanea <user>   # root-equivalent; log in again")
-	o.println("Configure a backup destination before you need one; see docs/DR_RUNBOOK.md.")
+	// Advice for a node with no destination, and only for one known to have
+	// none: printed over a configured one it reads as a finding.
+	if s.backup.known && !s.backup.configured {
+		o.println("Configure a backup destination before you need one; see docs/DR_RUNBOOK.md.")
+	}
 }

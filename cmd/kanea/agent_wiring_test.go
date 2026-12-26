@@ -157,6 +157,10 @@ func TestTheAgentWiresTheAPIServersOptionalDependencies(t *testing.T) {
 		// plan` as a node that could not be measured: §5.2.11's admission
 		// would exist in every test and on no node.
 		"MemoryBudget": "no declared memory limit is ever checked against the workload budget (PRD §5.2.11)",
+		// Empty reads as a listener with no certificate name, so `kanea ui`
+		// and init's summary go back to printing https://localhost for a
+		// certificate that names something else.
+		"ListenDomain": "the dashboard URL names localhost on a node whose certificate names bind.api_domain (PRD v1.137)",
 	}
 
 	fset := token.NewFileSet()

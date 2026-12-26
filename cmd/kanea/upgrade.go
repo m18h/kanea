@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -301,7 +302,7 @@ func runUI(args []string) error {
 			return errors.New("this daemon has no network listener, so the dashboard is not " +
 				"reachable: set bind.api_addr (and dashboard.enabled) in /etc/kanea/kanea.hcl, or pass --addr")
 		}
-		target = dashboardURL(health.Listen, health.TLS)
+		target = dashboardURL(health.Listen, health.Domain, health.TLS)
 	}
 
 	o := newOut()
@@ -316,10 +317,18 @@ func runUI(args []string) error {
 }
 
 // dashboardURL turns a listen address into something a browser accepts.
-func dashboardURL(listen string, secure bool) string {
+func dashboardURL(listen, domain string, secure bool) string {
 	scheme := "http"
 	if secure {
 		scheme = "https"
+	}
+	// The listener's certificate names a domain (bind.api_domain): that is
+	// the only host a browser accepts the certificate for, whatever address
+	// the socket is bound to (v1.137).
+	if domain != "" {
+		if _, port, err := net.SplitHostPort(listen); err == nil {
+			return scheme + "://" + net.JoinHostPort(domain, port)
+		}
 	}
 	// A wildcard bind is not an address anyone can visit. Rewritten to
 	// localhost, which is where the person running this command is.

@@ -82,7 +82,7 @@ func hostRescoreWorkloads() (int, error) {
 
 // The fixes doctor names. Two hands apply this layout, so there are two.
 const (
-	fixByInit = "`sudo kanea init` (idempotent) rewrites the units and reloads systemd; " +
+	fixByInit = "`sudo kanea init` (idempotent) rewrites the units and has systemd apply them; " +
 		"no daemon is restarted and running allocs are not touched"
 	fixByRestart = "sudo systemctl restart kanead: it applies this at startup, and running allocs are not touched"
 )
