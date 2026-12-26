@@ -205,7 +205,13 @@ excludes every privilege-equivalent capability. `CAP_NET_RAW` is deliberately
 not baseline: the datapath's identity is the IP (PRD §5.2.5), and a raw
 socket forges sources against a stateless policy layer. It remains an
 explicit, reviewed grant. The control plane holds a cgroups v2 `memory.min` floor, so a
-workload cannot OOM-kill the reconciler that would otherwise restart it.
+workload cannot OOM-kill the reconciler that would otherwise restart it. When
+the node as a whole runs out of memory the kernel's choice follows the OOM
+scores (PRD v1.136): builds first, then workloads at the kernel's default
+score, and the control plane last. Before v1.136 a workload inherited the
+runtime shim's protected score, so a workload that exhausted the node took
+the host's own processes with it before anything of its own was killed.
+Neither slice may swap, so the floor and the ceiling are both counted in RAM.
 
 The exceptions are host volumes, devices and sockets, and all three are
 *operator* grants rather than spec declarations; see §3.12. A **published node

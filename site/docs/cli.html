@@ -241,6 +241,16 @@
       is a restart of kanead, which leaves running allocs alone.
     </p>
     <p>
+      Three more lines read the rest of the
+      <a href="architecture.html#arch-isolation">resource isolation layout</a> from the
+      live cgroups. <code>swap limit</code> says whether the control plane and the
+      workloads are kept out of swap. <code>cpu priority</code> says whether kanead,
+      kanea-edge and containerd run ahead of a build. <code>oom order</code> says whether
+      a node out of memory would kill builds first and the control plane last. Each
+      warning names its fix: a restart of kanead, or a re-run of
+      <code>sudo kanea init</code> on a node installed by a release before v0.46.0.
+    </p>
+    <p>
       A <code>/etc/kanea/kanea.hcl</code> that does not load is a failed check, and the other
       checks still run. A check that needs root is reported <code>SKIP</code>, and the run
       ends by saying how many were skipped. Warnings do not change the exit code.
@@ -441,7 +451,17 @@ kanea plan --image=nginx:1.27-alpine --name=web --project=demo [--count=1]</pre>
     check             http /healthz on port 8080 every 10s, timeout 2s, 3 failure(s)
 
 Plan: 2 change(s) - 1 create, 1 update; 1 replace running allocs.
-Run `kanea run` to apply.</pre>
+Run `kanea run` to apply.
+
+Memory budget: 7.6GiB for workloads (the node's 7.8GiB less the 256.0MiB reserve).
+Declared limits after this apply: 13.0GiB across 8 allocs, 1.7 times the budget; 1 alloc declares no limit.
+Limits are caps, not reservations: together the allocs are held to the budget by the workload ceiling.</pre>
+    <p>
+      The last block is the node's memory budget and the limits its services would
+      declare once this plan is applied. A total above the budget is shown and not
+      refused. A service whose own <code>resources.memory</code> is above the budget is
+      refused here, and again by <code>kanea run</code>.
+    </p>
     <p>
       The output has one block per service and one row per resource added, changed or
       removed. Rows marked <code>(rolls allocs)</code> replace running containers. The other

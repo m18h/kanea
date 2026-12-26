@@ -24,6 +24,9 @@ type fakeAPI struct {
 	role  string
 	// status overrides the response for a path prefix.
 	status map[string]int
+	// budget is what the memory budget route answers. Nil is a daemon from
+	// before the route existed: a 404.
+	budget *reconciler.MemoryBudget
 }
 
 func newFakeAPI(role string) *fakeAPI {
@@ -46,6 +49,13 @@ func (f *fakeAPI) handler() http.Handler {
 
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.URL.Path == "/v1/memory/budget":
+			if f.budget == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "404 page not found"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(f.budget)
 		case r.URL.Path == "/v1/auth/session":
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"subject": "agent", "role": f.role,

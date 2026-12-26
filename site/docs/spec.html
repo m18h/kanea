@@ -337,6 +337,13 @@
       core and all allocatable memory, bounded only by the cgroup all workloads share.
       Scaling on <code>cpu</code> or <code>memory</code> needs the matching limit declared.
     </p>
+    <p>
+      A <code>memory</code> above the node's workload budget (its memory less the control
+      plane's reserve) is refused when the spec is applied: the shared ceiling would stop
+      the alloc first, so the limit could never apply. Lower it or omit it.
+      <code>kanea plan</code> prints the budget. The sum of all declared limits may
+      exceed the budget.
+    </p>
 
     <h3 id="spec-task-user"><code>user</code></h3>
     <div class="tablewrap">

@@ -36,6 +36,7 @@ const (
 	pathPipelines = "/v1/pipelines"
 	pathAudit     = "/v1/audit"
 	pathBackups   = "/v1/backups"
+	pathBudget    = "/v1/memory/budget"
 )
 
 // tier is how much authority a tool needs (§16.3's three groups).
@@ -963,8 +964,12 @@ func runPlanSpec(ctx context.Context, s *Server, sess *Session, args arguments) 
 	// The change set rather than the rendered lines, because one service is now
 	// several lines and len(lines) stopped being a count of anything.
 	changes := reconciler.Changes(current, desired, nil)
+	memory, err := s.planMemory(ctx, sess, current, desired)
+	if err != nil {
+		return callToolResult{}, err
+	}
 	if len(changes) == 0 {
-		return textResult("No changes. The declared state already matches this spec."), nil
+		return textResult("No changes. The declared state already matches this spec." + memory), nil
 	}
 	n := reconciler.CountChanges(changes)
 	summary := fmt.Sprintf("%d change(s)", len(changes))
@@ -972,8 +977,32 @@ func runPlanSpec(ctx context.Context, s *Server, sess *Session, args arguments) 
 		summary += fmt.Sprintf(", %d of which replace running allocs", n.Rolling)
 	}
 	return textResult(fmt.Sprintf("%s\n\n%s. Nothing has been applied; "+
-		"call apply_spec with the same spec to make them.",
-		strings.Join(reconciler.RenderChanges(changes), "\n"), summary)), nil
+		"call apply_spec with the same spec to make them.%s",
+		strings.Join(reconciler.RenderChanges(changes), "\n"), summary, memory)), nil
+}
+
+// planMemory is the memory block of a plan (PRD §5.2.11): the node's workload
+// budget and what the services would declare against it after the apply, in
+// the words `kanea plan` prints, ready to append to the tool's text.
+//
+// A limit apply_spec would be refused for is refused here, by the node's own
+// rule, so the model learns it from the tool that changes nothing. The node
+// re-checks at apply; this is the earlier of the two answers, not the only one.
+//
+// A daemon that does not answer the route adds nothing: the stdio transport
+// may be talking to an older build, whose apply behaves as it always did.
+func (s *Server) planMemory(
+	ctx context.Context, sess *Session, current, desired []reconciler.Desired,
+) (string, error) {
+	var budget reconciler.MemoryBudget
+	if err := s.call(ctx, sess, http.MethodGet, pathBudget, nil, &budget); err != nil {
+		return "", nil //nolint:nilerr // an older daemon has no budget to show
+	}
+	if err := budget.CheckApply(current, desired); err != nil {
+		return "", err
+	}
+	// plan_spec cannot prune, so nothing leaves but what the spec replaces.
+	return "\n\n" + strings.Join(budget.Render(reconciler.ServicesAfter(current, desired, nil)), "\n"), nil
 }
 
 // runApplySpec applies a spec.

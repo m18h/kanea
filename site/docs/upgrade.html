@@ -140,10 +140,19 @@ sudo kanea doctor</pre>
     </p>
     <p>
       The command does not regenerate the systemd units. When release notes say the units
-      changed, re-run <code>sudo kanea init</code> and then
-      <code>sudo systemctl daemon-reload</code>. A
-      <a href="install.html#install-init-idempotent">re-run of init</a> keeps the master
-      key, the accounts and your settings.
+      changed, re-run <code>sudo kanea init</code>, which rewrites them and reloads
+      systemd. A <a href="install.html#install-init-idempotent">re-run of init</a> keeps
+      the master key, the accounts, your settings and the memory reserve.
+    </p>
+    <p>
+      v0.46.0 changed the units. A node installed by an earlier release gets the
+      workloads' swap limit and out-of-memory scores from the upgrade itself, and the
+      rest when init is run again: the control plane's swap limit, its CPU weight and
+      the build daemon's score. The re-run restarts no daemon and touches no alloc.
+      Until then <code>kanea doctor</code> warns on <code>cpu priority</code> and
+      <code>oom order</code>. The build daemon picks up its new score when it next
+      starts; <code>sudo systemctl restart kanea-buildkit</code> applies it at once and
+      stops a build in progress.
     </p>
 
     <h3 id="upgrade-flags">Flags</h3>

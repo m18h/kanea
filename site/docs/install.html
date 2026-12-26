@@ -448,6 +448,7 @@ bind {
           <tr><td>The master key. An existing key is never regenerated.</td><td>The four systemd units, every time, at mode 0644.</td></tr>
           <tr><td>The <code>api.crt</code>/<code>api.key</code> pair. Half a pair is an error.</td><td>The containerd config and the component units.</td></tr>
           <tr><td>The first admin. If any account exists, the step is skipped.</td><td></td></tr>
+          <tr><td>The memory reserve in <code>kanea.slice</code>, unless you pass <code>--reserve</code>.</td><td></td></tr>
           <tr><td>Every setting already in <code>/etc/kanea/kanea.hcl</code>, with its comments and layout. Init adds what is missing and changes an attribute only when you pass its flag.</td><td></td></tr>
         </tbody>
       </table>

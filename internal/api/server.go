@@ -126,6 +126,11 @@ type ServerConfig struct {
 	// serves an empty map: a node with no stanza has no variables, which is an
 	// answer, not an error.
 	NodeVars map[string]string
+	// MemoryBudget reads the node's workload ceiling (PRD §5.2.11); its Want
+	// is the budget a declared memory limit is checked against at apply and
+	// served over PathMemoryBudget. Nil, or an error from it, is an unknown
+	// budget: nothing is refused, and `kanea plan` says so.
+	MemoryBudget func() (runtime.WorkloadCeiling, error)
 	// MCP is the Model Context Protocol transport (§16.3), mounted at PathMCP
 	// behind the same authentication every other route gets.
 	//
@@ -285,6 +290,7 @@ type Server struct {
 	certs         CertificateManager
 	publishPorts  PortPolicy
 	nodeVars      map[string]string
+	readCeiling   func() (runtime.WorkloadCeiling, error)
 	publish       func(notify.Event)
 	noteDeploy    func(project, service, note string)
 
@@ -456,6 +462,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		ldapServer: cfg.LDAPServer, ca: cfg.CA, certs: cfg.Certs,
 		publishPorts: cfg.PublishPorts,
 		nodeVars:     cfg.NodeVars,
+		readCeiling:  cfg.MemoryBudget,
 		auth:         cfg.Auth, audit: cfg.Audit,
 		accounts: cfg.Accounts, oidc: cfg.OIDC, sessions: cfg.Sessions,
 		spec:    cfg.Spec,
@@ -612,6 +619,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	// in every handshake to every client that trusts it.
 	mux.Handle("GET "+PathEdgePolicy,
 		s.route(policy{action: "edge.policy"}, s.handleEdgePolicy))
+	// The workload memory budget (§5.2.11). The same tier, for the same
+	// reason: `kanea plan` reads it to refuse a limit in front of its author.
+	mux.Handle("GET "+PathMemoryBudget,
+		s.route(policy{action: "memory.budget"}, s.handleMemoryBudget))
 	// The node's shared spec variables (R30, v1.63). A read for any
 	// authenticated caller: R30's contract is that variables are never
 	// secrets, which is what makes this tier right.
@@ -988,6 +999,7 @@ func (s *Server) applyServices(r *http.Request, req ApplyRequest) (ApplyResponse
 
 	muts := make([]store.Mutation, 0, len(req.Services))
 	applied := make([]string, 0, len(req.Services))
+	admit := admission{server: s}
 	for _, svc := range req.Services {
 		if svc.Project == "" || svc.Service == "" {
 			return ApplyResponse{}, http.StatusBadRequest,
@@ -1006,8 +1018,10 @@ func (s *Server) applyServices(r *http.Request, req ApplyRequest) (ApplyResponse
 		// mention it must not reset it. Without this, the first apply after a
 		// restart would look like another spec change and roll the service a
 		// second time: the same class of bug the pipeline merge below avoids.
+		var stored *reconciler.Desired
 		if current, _, err := store.GetValue[reconciler.Desired](
 			r.Context(), s.store, store.KindService, key); err == nil {
+			stored = &current
 			svc.Generation = current.Generation
 			// The auto-update state belongs to the watcher for the same reason
 			// (§6.2 R19): the digest currently pinned, what to fall back to and
@@ -1050,6 +1064,12 @@ func (s *Server) applyServices(r *http.Request, req ApplyRequest) (ApplyResponse
 		// Store through here and never through the CLI.
 		if err := s.publishPorts.Check(svc); err != nil {
 			return ApplyResponse{}, http.StatusForbidden, err
+		}
+		// §5.2.11's admission, at the same boundary and for the same reason.
+		// Only a limit above the whole budget is refused, and only when this
+		// apply introduces or raises it; an over-committed total is allowed.
+		if err := admit.check(svc, stored); err != nil {
+			return ApplyResponse{}, http.StatusBadRequest, err
 		}
 		// R25's boundary half, same reasoning: the parser refuses these, and a
 		// record that reached the Store another way must be refused again here.

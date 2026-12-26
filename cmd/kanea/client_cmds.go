@@ -703,11 +703,15 @@ func runPlan(args []string) error {
 		return err
 	}
 
-	_, changes, err := planChanges(ctx, client, desired, prune)
+	current, changes, err := planChanges(ctx, client, desired, prune)
 	if err != nil {
 		return err
 	}
 	if err := checkPublishedPorts(ctx, client, desired); err != nil {
+		return err
+	}
+	memory, err := planMemory(ctx, client, current, desired, prune)
+	if err != nil {
 		return err
 	}
 
@@ -725,6 +729,7 @@ func runPlan(args []string) error {
 	if len(changes) > 0 {
 		o.println("Run `kanea run` to apply.")
 	}
+	writeMemory(o, memory)
 	return o.Err()
 }
 

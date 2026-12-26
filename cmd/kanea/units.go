@@ -70,6 +70,21 @@ func writeUnits(o *out, opts unitOptions) error {
 	return nil
 }
 
+// installedReserve is the `MemoryMin` of the kanea.slice already in the unit
+// directory, as it is written there, or empty when there is none to keep.
+func installedReserve(unitDir string) string {
+	raw, err := os.ReadFile(filepath.Join(unitDir, "kanea.slice")) // #nosec G304: the unit directory init was given
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if value, found := strings.CutPrefix(strings.TrimSpace(line), "MemoryMin="); found {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
 // kaneaSlice is the control plane's cgroup.
 //
 // MemoryMin is the load-bearing line. It is a *protection*, not a limit: the
@@ -90,6 +105,12 @@ func kaneaSlice(opts unitOptions) string {
 		# node does not take kanead with it.
 		MemoryMin=` + opts.reserve + `
 		MemoryLow=` + opts.reserve + `
+		# The floor is RAM, not swap: nothing in the control plane is swapped
+		# out, on a node that has swap.
+		MemorySwapMax=0
+		# No CPUWeight here, on purpose. The build daemon is in this slice, and
+		# a weight on the slice is a weight on every build: kanead, kanea-edge
+		# and containerd carry it in their own units (PRD §5.2.11, v1.136).
 	`)
 }
 
@@ -97,7 +118,9 @@ func kaneaSlice(opts unitOptions) string {
 //
 // No MemoryMax here: the ceiling is total RAM minus the reserve, and only the
 // node knows what that is. kanead sets it at startup on the live cgroup, which
-// is why this file declares the slice and not the number.
+// is why this file declares the slice and not the number. The swap limit is
+// kanead's for the same reason (v1.136): a property set on this unit lands on
+// a cgroup no alloc is in.
 func workloadSlice() string {
 	return heredoc(`
 		[Unit]
@@ -108,7 +131,8 @@ func workloadSlice() string {
 		[Slice]
 		# The ceiling (total RAM minus the control-plane reserve) is computed and
 		# applied by kanead at startup: it depends on how much memory this node
-		# has, which a static file cannot know.
+		# has, which a static file cannot know. kanead bars the workloads from
+		# swap in the same place.
 		#
 		# Every alloc is created under this slice, so a runaway workload is
 		# bounded by the sum rather than by its own limit alone.
@@ -160,6 +184,8 @@ func kaneadService(opts unitOptions) string {
 		Restart=always
 		RestartSec=5s
 		Slice=kanea.slice
+		# Ahead of a build for CPU, inside the slice (PRD §5.2.11, v1.136).
+		CPUWeight=` + provision.ControlPlaneCPUWeight + `
 
 		# The other half of constraint #11: when the kernel does have to choose,
 		# it should not choose the control plane.
@@ -218,6 +244,8 @@ func edgeService(opts unitOptions) string {
 		Restart=always
 		RestartSec=2s
 		Slice=kanea.slice
+		# Ahead of a build for CPU, inside the slice (PRD §5.2.11, v1.136).
+		CPUWeight=` + provision.ControlPlaneCPUWeight + `
 		OOMScoreAdjust=-800
 
 		# Its own user (PRD §5.2.6): the process split is a boundary only if

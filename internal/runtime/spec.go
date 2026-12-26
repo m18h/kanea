@@ -246,6 +246,12 @@ func withHardening(spec AllocSpec) oci.SpecOpts {
 			s.Linux = &specs.Linux{}
 		}
 
+		// Named, because an unnamed score is the shim's (PRD §5.2.11,
+		// v1.136): containerd runs its shims one above its own -900, and an
+		// alloc that inherited that was as protected from the global OOM
+		// killer as the control plane.
+		s.Process.OOMScoreAdj = workloadOOMScore()
+
 		// Drop ALL capabilities, then grant back exactly what the spec
 		// carries. The driver has no default of its own: the R13 baseline
 		// (and the union with a service's declared grants) is the
@@ -333,6 +339,12 @@ func withHardening(spec AllocSpec) oci.SpecOpts {
 		s.Mounts = ensureCgroupMount(s.Mounts)
 		return nil
 	}
+}
+
+// workloadOOMScore is WorkloadOOMScoreAdj as the OCI spec takes it.
+func workloadOOMScore() *int {
+	score := WorkloadOOMScoreAdj
+	return &score
 }
 
 // withResources applies the mandatory limits and the cgroup placement. Swap is
