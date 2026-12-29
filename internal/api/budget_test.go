@@ -230,8 +230,10 @@ func TestMemoryBudgetRoute(t *testing.T) {
 			read: func() (runtime.WorkloadCeiling, error) {
 				return runtime.WorkloadCeiling{Total: 1}, errors.New("read the reserve: no such file")
 			},
+			// Not the read error's own text: any authenticated caller gets
+			// this, and the error names paths on the node (v1.138).
 			want: `{"known":false,"budget_bytes":0,"total_bytes":0,"reserve_bytes":0,` +
-				`"reason":"read the reserve: no such file"}`,
+				`"reason":"the node's memory could not be read; the daemon's log has the cause"}`,
 		},
 	}
 	for _, tc := range tests {

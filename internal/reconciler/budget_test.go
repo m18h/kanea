@@ -3,6 +3,7 @@ package reconciler_test
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/m18h/kanea/internal/reconciler"
@@ -44,12 +45,14 @@ func TestMemoryBudgetFrom(t *testing.T) {
 		},
 		{
 			// The reading that came with the error is not used: a total with
-			// no reserve is half an answer.
-			name: "an error is unknown, with the reason",
+			// no reserve is half an answer. And the reason is not the error's
+			// text: the budget is served to every authenticated caller, and a
+			// read error names paths on the node.
+			name: "an error is unknown, and its text stays on the node",
 			read: func() (runtime.WorkloadCeiling, error) {
-				return runtime.WorkloadCeiling{Total: uint64(8 * gib)}, errors.New("read the reserve: no such file")
+				return runtime.WorkloadCeiling{Total: uint64(8 * gib)}, errors.New("read /sys/fs/cgroup/kanea.slice/memory.min: no such file")
 			},
-			want: reconciler.MemoryBudget{Reason: "read the reserve: no such file"},
+			want: reconciler.MemoryBudget{Reason: "the node's memory could not be read; the daemon's log has the cause"},
 		},
 		{
 			name: "no reader is unknown",
@@ -122,6 +125,45 @@ func TestMemoryBudgetCheck(t *testing.T) {
 			err := tc.budget.Check(limited("web", 1, tc.limit), tc.have)
 			if (err != nil) != tc.refused {
 				t.Fatalf("Check = %v, want refused = %v", err, tc.refused)
+			}
+		})
+	}
+}
+
+// An init step is its own container under the same ceiling, so its limit is
+// checked like the task's, by the step's name against the stored step's.
+func TestMemoryBudgetCheckCoversInitSteps(t *testing.T) {
+	withStep := func(name string, memory int64) reconciler.Desired {
+		d := limited("web", 1, 0)
+		d.Init = []reconciler.InitContainer{{
+			Name: name, Image: "web:v1", Resources: runtime.Resources{MemoryBytes: memory},
+		}}
+		return d
+	}
+	stored := withStep("migrate", 16*gib)
+	tests := []struct {
+		name    string
+		want    reconciler.Desired
+		have    *reconciler.Desired
+		refused bool
+	}{
+		{"a step within the budget", withStep("migrate", 2*gib), nil, false},
+		{"a step with no limit", withStep("migrate", 0), nil, false},
+		{"a step above the budget", withStep("migrate", 16*gib), nil, true},
+		{"the stored step already declares as much", withStep("migrate", 16*gib), &stored, false},
+		{"another step's stored limit does not cover this one", withStep("seed", 16*gib), &stored, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := nodeBudget().Check(tc.want, tc.have)
+			if (err != nil) != tc.refused {
+				t.Fatalf("Check = %v, want refused=%v", err, tc.refused)
+			}
+			if err != nil && !strings.Contains(err.Error(), `init step "`+tc.want.Init[0].Name+`"`) {
+				t.Errorf("the refusal does not name the step: %v", err)
+			}
+			if got := reconciler.DeclaresMemoryLimit(tc.want); got != (tc.want.Init[0].Resources.MemoryBytes > 0) {
+				t.Errorf("DeclaresMemoryLimit = %v for a step limit of %d", got, tc.want.Init[0].Resources.MemoryBytes)
 			}
 		})
 	}

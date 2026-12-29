@@ -264,11 +264,11 @@ func (a storeApplier) admit(ctx context.Context, desired []reconciler.Desired) e
 		read   bool
 	)
 	for _, d := range desired {
-		if d.Resources.MemoryBytes <= 0 {
+		if !reconciler.DeclaresMemoryLimit(d) {
 			continue
 		}
 		if !read {
-			budget, read = reconciler.MemoryBudgetFrom(a.budget), true
+			budget, read = a.memoryBudget(), true
 		}
 		var stored *reconciler.Desired
 		if current, _, err := store.GetValue[reconciler.Desired](
@@ -280,6 +280,21 @@ func (a storeApplier) admit(ctx context.Context, desired []reconciler.Desired) e
 		}
 	}
 	return nil
+}
+
+// memoryBudget reads the budget, and logs a read that failed: the budget's own
+// reason no longer carries the error's text (v1.138), so this is where it goes.
+func (a storeApplier) memoryBudget() reconciler.MemoryBudget {
+	if a.budget == nil {
+		return reconciler.MemoryBudgetFrom(nil)
+	}
+	return reconciler.MemoryBudgetFrom(func() (runtime.WorkloadCeiling, error) {
+		c, err := a.budget()
+		if err != nil {
+			a.log.Warn("cannot read the node's workload memory budget", "error", err)
+		}
+		return c, err
+	})
 }
 
 // Apply writes every service in the synced spec as one batch.
