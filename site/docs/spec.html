@@ -202,6 +202,14 @@
       <code>["service.degraded", "service.recovered"]</code> is one page per incident and
       one all-clear.
     </p>
+    <p>
+      <code>image.check_failed</code> and <code>image.check_recovered</code> are the same
+      kind of pair for <a href="#spec-update-auto">auto-update</a>: one message when a
+      service's registry can no longer be asked about its tag, with the registry's
+      answer, and one when it can again. Without a channel that takes them, an expired
+      registry credential shows only on <code>kanea describe</code>, because the service
+      keeps running.
+    </p>
 
     <h2 id="spec-storage">storage</h2>
     <p>
@@ -342,7 +350,8 @@
       plane's reserve) is refused when the spec is applied: the shared ceiling would stop
       the alloc first, so the limit could never apply. Lower it or omit it.
       <code>kanea plan</code> prints the budget. The sum of all declared limits may
-      exceed the budget.
+      exceed the budget. The same goes for the <code>memory</code> of an
+      <code>init</code> step.
     </p>
 
     <h3 id="spec-task-user"><code>user</code></h3>
@@ -1042,6 +1051,9 @@ restart {
       <li>It is refused on an image that is already a digest and on a service with a <code>build</code> block.</li>
       <li>Private registries need <code>task.registry_auth_ref</code>.</li>
       <li>Outcomes emit <code>image.updated</code> and <code>image.update_failed</code>.</li>
+      <li>When the registry cannot be asked twice in a row (an expired credential, a repository that moved), <code>image.check_failed</code> is sent once, and <code>image.check_recovered</code> when a check next succeeds. The service keeps running the image it has in between, and <code>kanea describe</code> shows the count and the registry's answer on a <code>Tag check</code> line. One failed check is not announced.</li>
+      <li>A stopped service is not checked. <code>kanea start</code> checks its tag within about a minute.</li>
+      <li><code>kanea deploy</code> with a new tag moves an auto-updating service to that tag: the digest pinned for the old tag is dropped.</li>
     </ul>
 
     <h3 id="spec-update-restart"><code>restart</code></h3>

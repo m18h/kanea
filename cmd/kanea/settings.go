@@ -92,7 +92,7 @@ type agentSettings struct {
 	ldapBindDN       string
 	ldapBindPassword string
 	ldapUserBaseDN   string
-	ldapUserFilter   string
+	ldapUserFilter   string // as written: buildLDAP owns the default, so an unset filter is not a setting
 	ldapGroupBaseDN  string
 	ldapGroupFilter  string
 	ldapAdmins       []string
@@ -216,7 +216,7 @@ func resolveAgentSettings(cfg *nodeconfig.Config) agentSettings {
 		ldapBindDN:       cfg.Auth.LDAP.BindDN,
 		ldapBindPassword: cfg.Auth.LDAP.BindPassword,
 		ldapUserBaseDN:   cfg.Auth.LDAP.UserBaseDN,
-		ldapUserFilter:   or(cfg.Auth.LDAP.UserFilter, "(uid=%s)"),
+		ldapUserFilter:   cfg.Auth.LDAP.UserFilter,
 		ldapGroupBaseDN:  cfg.Auth.LDAP.GroupBaseDN,
 		ldapGroupFilter:  cfg.Auth.LDAP.GroupFilter,
 		ldapAdmins:       cfg.Auth.LDAP.AdminGroups,

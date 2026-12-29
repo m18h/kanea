@@ -54,6 +54,12 @@ const (
 	// about even though the platform recovered on its own.
 	EventImageUpdated      = "image.updated"
 	EventImageUpdateFailed = "image.update_failed"
+	// The registry check behind auto-update (R19, PRD v1.138): a recovery
+	// pair, fired on the transition and never per poll. Without it a
+	// credential that expired showed as one WARN line per poll in the journal
+	// and nowhere else, while the service went on running the image it had.
+	EventImageCheckFailed    = "image.check_failed"
+	EventImageCheckRecovered = "image.check_recovered"
 
 	EventBackupSucceeded = "backup.succeeded"
 	EventBackupFailed    = "backup.failed"
@@ -196,6 +202,11 @@ var severities = map[string]Severity{
 
 	EventImageUpdated:      SeverityInfo,
 	EventImageUpdateFailed: SeverityError,
+	// A warning where image.update_failed is an error: nothing was reverted
+	// and the service is running. What has stopped is its following of the
+	// tag, and its next pull.
+	EventImageCheckFailed:    SeverityWarning,
+	EventImageCheckRecovered: SeverityInfo,
 
 	EventBackupSucceeded: SeverityInfo,
 	EventBackupFailed:    SeverityError,

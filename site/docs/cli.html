@@ -637,6 +637,9 @@ kanea run --image=nginx:1.27-alpine --name=web --project=demo [--count=1]</pre>
       Its one flag is <code>--project</code>. The output covers the image and its pinned
       digest, routes, volumes and grants, the alloc table with health verdicts, a stats
       snapshot and recent events. A missing metric prints as <code>-</code>, never as zero.
+      A service with <a href="spec.html#spec-update-auto">auto-update</a> whose registry
+      check is failing has a <code>Tag check</code> line under its image, with how many
+      checks have failed in a row and what the registry last answered.
     </p>
     <p>
       The alloc table's <code>REASON</code> column says why each alloc last stopped, or why

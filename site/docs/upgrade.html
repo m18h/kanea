@@ -125,7 +125,7 @@ sudo kanea doctor</pre>
     <h3 id="upgrade-sequence">What the command does</h3>
     <ol>
       <li>Resolves the latest release, or the one named by <code>--version</code>.</li>
-      <li>Downloads it and checks its sha256 against the release's <code>checksums.txt</code>.</li>
+      <li>Downloads it into a hidden directory beside the installed binary, on disk and not in <code>/tmp</code>, and checks its sha256 against the release's <code>checksums.txt</code>.</li>
       <li>Checks the cosign signature over that file when cosign is installed. A signature that fails is fatal.</li>
       <li>Installs the binary atomically over its own path.</li>
       <li>Takes a pre-upgrade backup, if a <a href="backups.html#backups-destination">backup destination</a> is set.</li>

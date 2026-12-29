@@ -324,6 +324,18 @@ func readSecretFile(path string) string {
 	return strings.TrimSpace(string(body))
 }
 
+// countNoun is what a manifest count is called when printed. The manifest key
+// "projects" counts project records, which hold a project's git source, builds
+// and notification channels: a node whose projects are only services has none,
+// and "0 projects" beside eighteen of them read as an archive that had lost
+// them. The key itself stays, because archives already written carry it.
+func countNoun(key string) string {
+	if key == "projects" {
+		return "project configurations"
+	}
+	return key
+}
+
 func renderCounts(counts map[string]int) string {
 	if len(counts) == 0 {
 		return "-"
@@ -333,7 +345,7 @@ func renderCounts(counts map[string]int) string {
 	var parts []string
 	for _, key := range []string{"services", "allocs", "secrets", "certs", "projects"} {
 		if n, ok := counts[key]; ok {
-			parts = append(parts, fmt.Sprintf("%d %s", n, key))
+			parts = append(parts, fmt.Sprintf("%d %s", n, countNoun(key)))
 		}
 	}
 	if len(parts) == 0 {

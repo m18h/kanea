@@ -160,6 +160,8 @@ func (b backupService) Status() backup.Status { return b.replicator.Status() }
 // snapshot. The archive is the point; the label on it is not.
 func storeCounts(st store.Store, log *slog.Logger) func(context.Context) map[string]int {
 	kinds := map[string]store.Kind{
+		// A project's stored configuration, not a project: `kanea backup
+		// list` prints it under that name (countNoun).
 		"projects": store.KindProject,
 		"services": store.KindService,
 		"allocs":   store.KindAlloc,

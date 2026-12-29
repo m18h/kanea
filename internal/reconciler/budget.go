@@ -49,7 +49,10 @@ func MemoryBudgetFrom(read func() (runtime.WorkloadCeiling, error)) MemoryBudget
 	}
 	c, err := read()
 	if err != nil {
-		return MemoryBudget{Reason: err.Error()}
+		// Not the error's own text: this is served to every authenticated
+		// caller, and a read error names paths on the node. The daemon that
+		// has the error logs it.
+		return MemoryBudget{Reason: "the node's memory could not be read; the daemon's log has the cause"}
 	}
 	if c.Want == 0 {
 		return MemoryBudget{Reason: "the node reported no memory for workloads"}
@@ -64,20 +67,75 @@ func MemoryBudgetFrom(read func() (runtime.WorkloadCeiling, error)) MemoryBudget
 // A stored record that already declares a limit at least as large is not
 // refused: this apply neither introduces the over-budget limit nor raises it,
 // and an upgrade must never break a deploy that worked.
+//
+// An init step is checked the same way (v1.138): it runs as its own container
+// under the same ceiling, so its limit is as unreachable as the task's.
 func (b MemoryBudget) Check(want Desired, have *Desired) error {
-	limit := want.Resources.MemoryBytes
-	if !b.Known || limit <= 0 || uint64(limit) <= b.Budget {
+	if !b.Known {
 		return nil
 	}
-	if have != nil && have.Resources.MemoryBytes >= limit {
-		return nil
+	var stored int64
+	if have != nil {
+		stored = have.Resources.MemoryBytes
 	}
-	return fmt.Errorf("service %s/%s declares a memory limit of %s, and this node's workload "+
-		"budget is %s (its %s less the %s reserve): the limit could never be reached, so it is "+
-		"refused rather than accepted and not enforced. Lower resources.memory, or omit it: an "+
-		"alloc with no limit is bounded by the budget",
-		want.Project, want.Service, FormatBytes(uint64(limit)),
-		FormatBytes(b.Budget), FormatBytes(b.Total), FormatBytes(b.Reserve))
+	if limit, over := b.over(want.Resources.MemoryBytes, stored); over {
+		return fmt.Errorf("service %s/%s declares a memory limit of %s, and this node's workload "+
+			"budget is %s (its %s less the %s reserve): the limit could never be reached, so it is "+
+			"refused rather than accepted and not enforced. Lower resources.memory, or omit it: an "+
+			"alloc with no limit is bounded by the budget",
+			want.Project, want.Service, FormatBytes(limit),
+			FormatBytes(b.Budget), FormatBytes(b.Total), FormatBytes(b.Reserve))
+	}
+	for _, step := range want.Init {
+		if limit, over := b.over(step.Resources.MemoryBytes, storedInitLimit(have, step.Name)); over {
+			return fmt.Errorf("init step %q of service %s/%s declares a memory limit of %s, and this "+
+				"node's workload budget is %s (its %s less the %s reserve): the limit could never be "+
+				"reached, so it is refused rather than accepted and not enforced. Lower the step's "+
+				"resources.memory, or omit it: a step with no limit is bounded by the budget",
+				step.Name, want.Project, want.Service, FormatBytes(limit),
+				FormatBytes(b.Budget), FormatBytes(b.Total), FormatBytes(b.Reserve))
+		}
+	}
+	return nil
+}
+
+// over reports whether a declared limit is above the budget and is not one the
+// stored record already carried, and returns that limit in bytes.
+func (b MemoryBudget) over(limit, stored int64) (uint64, bool) {
+	if limit <= 0 || stored >= limit {
+		return 0, false
+	}
+	declared := uint64(limit)
+	return declared, declared > b.Budget
+}
+
+// storedInitLimit is the limit the stored record declares for the step of the
+// same name, zero when there is no such record or step.
+func storedInitLimit(have *Desired, step string) int64 {
+	if have == nil {
+		return 0
+	}
+	for _, s := range have.Init {
+		if s.Name == step {
+			return s.Resources.MemoryBytes
+		}
+	}
+	return 0
+}
+
+// DeclaresMemoryLimit reports whether Check has anything to look at: the task
+// or one of the init steps names a limit. Callers use it to leave the budget
+// unread for an apply that declares none.
+func DeclaresMemoryLimit(d Desired) bool {
+	if d.Resources.MemoryBytes > 0 {
+		return true
+	}
+	for _, step := range d.Init {
+		if step.Resources.MemoryBytes > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckApply is Check over a whole apply, for the callers that hold the stored

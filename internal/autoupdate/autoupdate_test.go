@@ -373,6 +373,106 @@ func TestAnUnreachableRegistryChangesNothing(t *testing.T) {
 	}
 }
 
+// A stopped service is not polled: nothing of it runs, and a registry that
+// refuses its credential would otherwise be asked, and logged, every interval
+// for as long as it stayed stopped.
+func TestAStoppedServiceIsNotPolled(t *testing.T) {
+	d := autoService()
+	d.Count = 0
+	h := newHarness(t, d)
+
+	h.sweep()
+
+	if h.resolver.calls != 0 {
+		t.Errorf("the registry was asked %d time(s) about a service with no allocs", h.resolver.calls)
+	}
+	if got := h.desired(); !got.ImageCheckedAt.IsZero() {
+		t.Error("a check was recorded for a service that was not checked")
+	}
+}
+
+// nextPoll moves the clock past the service's interval.
+func (h *harness) nextPoll() {
+	h.now = h.now.Add(reconciler.DefaultUpdateInterval + time.Minute)
+	h.sweep()
+}
+
+// A check that keeps failing is said once, and so is its recovery. The count
+// is in the record, which is what keeps it to once across a restart.
+func TestAFailingCheckIsAnnouncedOnceAndSoIsItsRecovery(t *testing.T) {
+	h := newHarness(t, autoService())
+	h.resolver.err = errors.New("failed to authorize: 401 Unauthorized")
+
+	h.sweep()
+	if len(h.events) != 0 {
+		t.Fatalf("one failed check was announced: %v", h.eventNames())
+	}
+
+	h.nextPoll()
+	if names := h.eventNames(); len(names) != 1 || names[0] != notify.EventImageCheckFailed {
+		t.Fatalf("events after two failed checks = %v, want one %s", names, notify.EventImageCheckFailed)
+	}
+	message := h.events[0].Message
+	for _, want := range []string{testImage, "2 times in a row", "401 Unauthorized"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("the announcement does not say %q:\n%s", want, message)
+		}
+	}
+
+	h.nextPoll()
+	h.nextPoll()
+	if len(h.events) != 1 {
+		t.Fatalf("a failure already announced was announced again: %v", h.eventNames())
+	}
+	d := h.desired()
+	if d.ImageCheckFailures != 4 || !strings.Contains(d.ImageCheckError, "401 Unauthorized") {
+		t.Errorf("record says %d failed checks, %q; want 4 and the registry's answer",
+			d.ImageCheckFailures, d.ImageCheckError)
+	}
+
+	h.resolver.err = nil
+	h.nextPoll()
+	if names := h.eventNames(); len(names) != 2 || names[1] != notify.EventImageCheckRecovered {
+		t.Fatalf("events after the check succeeded = %v, want %s last", names, notify.EventImageCheckRecovered)
+	}
+	if d := h.desired(); d.ImageCheckFailures != 0 || d.ImageCheckError != "" {
+		t.Errorf("a successful check left %d failed checks, %q on the record", d.ImageCheckFailures, d.ImageCheckError)
+	}
+}
+
+// One failed check is weather. Nothing was said, so there is nothing to take
+// back when the next one succeeds.
+func TestOneFailedCheckIsNeverMentioned(t *testing.T) {
+	h := newHarness(t, autoService())
+	h.resolver.err = errors.New("dial tcp: i/o timeout")
+	h.sweep()
+	h.resolver.err = nil
+	h.nextPoll()
+
+	for _, name := range h.eventNames() {
+		if name == notify.EventImageCheckFailed || name == notify.EventImageCheckRecovered {
+			t.Errorf("a single failed check produced %s", name)
+		}
+	}
+}
+
+// The stored text is a registry's answer: bounded, and cut from the front,
+// because the status is at the end.
+func TestAFailedChecksTextIsBounded(t *testing.T) {
+	h := newHarness(t, autoService())
+	h.resolver.err = errors.New(strings.Repeat("x", 2000) + ": 401 Unauthorized")
+
+	h.sweep()
+
+	got := h.desired().ImageCheckError
+	if len(got) > maxCheckError+len("...") {
+		t.Errorf("stored %d bytes of a registry's answer, want at most %d", len(got), maxCheckError+len("..."))
+	}
+	if !strings.HasSuffix(got, ": 401 Unauthorized") {
+		t.Errorf("the end of the answer was cut, and that is where the status is: %q", got)
+	}
+}
+
 // A tag that has not moved is not an update. Re-pinning the same digest would
 // bump the store index and wake the reconciler for nothing.
 func TestAnUnchangedTagDoesNotRedeploy(t *testing.T) {

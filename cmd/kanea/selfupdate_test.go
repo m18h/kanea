@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -140,6 +141,143 @@ func TestSelfUpdateInstallsAVerifiedRelease(t *testing.T) {
 	// cosign absent and signature absent both read as "not fully verified".
 	if !strings.Contains(joined, "signature") && !strings.Contains(joined, "cosign") {
 		t.Errorf("notes = %q, want the signature posture stated", joined)
+	}
+}
+
+// stagingDirs lists the upgrade staging directories beside a target.
+func stagingDirs(t *testing.T, target string) []string {
+	t.Helper()
+	found, err := filepath.Glob(filepath.Join(filepath.Dir(target), stagingPrefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// /tmp is a tmpfs on Debian 13, and an upgrade staged there was charged to
+// memory: on a 1 GB node the CLI was killed mid-download. The download lands
+// beside the binary it replaces, and nothing of it outlives the run.
+func TestSelfUpdateStagesBesideTheTarget(t *testing.T) {
+	archive := releaseArchive(t, "the new binary")
+	sum := sha256.Sum256(archive)
+	asset := "kanea_9.9.9_linux_amd64.tar.gz"
+	source := fakeRelease(t, "v9.9.9", map[string][]byte{
+		asset:           archive,
+		"checksums.txt": []byte(hex.EncodeToString(sum[:]) + "  " + asset + "\n"),
+	})
+
+	target := filepath.Join(t.TempDir(), "kanea")
+	if err := os.WriteFile(target, []byte("the old binary"), 0o755); err != nil { // #nosec G306: a binary
+		t.Fatal(err)
+	}
+
+	// Asked while the checksums are being served, which is after the archive
+	// was written: wherever the archive went is where the staging is.
+	var duringDownload []string
+	inner := source.client.Transport
+	if inner == nil {
+		inner = http.DefaultTransport
+	}
+	source.client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/checksums.txt") {
+			for _, dir := range stagingDirs(t, target) {
+				if _, err := os.Stat(filepath.Join(dir, asset)); err == nil {
+					duringDownload = append(duringDownload, dir)
+				}
+			}
+		}
+		return inner.RoundTrip(req)
+	})
+
+	if _, err := source.selfUpdate(context.Background(), "v9.9.9", asset, target, false); err != nil {
+		t.Fatalf("selfUpdate: %v", err)
+	}
+	if len(duringDownload) != 1 {
+		t.Errorf("the archive was not downloaded into a directory beside the target (found %v)", duringDownload)
+	}
+	entries, err := os.ReadDir(filepath.Dir(target))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "kanea" {
+		t.Errorf("the upgrade left more than the binary behind: %v", entries)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// A killed upgrade leaves its staging directory where nothing sweeps, so the
+// next run removes it. Only an old one: a young one may be an upgrade the
+// dashboard started a minute ago.
+func TestSelfUpdateRemovesOnlyStaleStagingDirectories(t *testing.T) {
+	archive := releaseArchive(t, "the new binary")
+	sum := sha256.Sum256(archive)
+	asset := "kanea_9.9.9_linux_amd64.tar.gz"
+	source := fakeRelease(t, "v9.9.9", map[string][]byte{
+		asset:           archive,
+		"checksums.txt": []byte(hex.EncodeToString(sum[:]) + "  " + asset + "\n"),
+	})
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "kanea")
+	if err := os.WriteFile(target, []byte("the old binary"), 0o755); err != nil { // #nosec G306: a binary
+		t.Fatal(err)
+	}
+	leftover := func(name string, age time.Duration) string {
+		path := filepath.Join(dir, stagingPrefix+name)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, asset), []byte("half an archive"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(-age)
+		if err := os.Chtimes(path, when, when); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	killed := leftover("killed", 2*time.Hour)
+	running := leftover("running", 10*time.Minute)
+
+	if _, err := source.selfUpdate(context.Background(), "v9.9.9", asset, target, false); err != nil {
+		t.Fatalf("selfUpdate: %v", err)
+	}
+	if _, err := os.Stat(killed); !os.IsNotExist(err) {
+		t.Errorf("a two-hour-old staging directory survived (stat: %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(running, asset)); err != nil {
+		t.Errorf("a ten-minute-old staging directory was removed: %v", err)
+	}
+}
+
+// A directory the upgrade cannot write is found before the download, and the
+// error names it.
+func TestSelfUpdateFailsBeforeDownloadingWithoutAStagingDirectory(t *testing.T) {
+	asset := "kanea_9.9.9_linux_amd64.tar.gz"
+	source := fakeRelease(t, "v9.9.9", nil)
+	requests := 0
+	source.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("nothing may be fetched")
+	})
+
+	// A directory that does not exist, not one made read-only: root writes
+	// through a mode, and the tests run as root in some containers.
+	dir := filepath.Join(t.TempDir(), "gone")
+	_, err := source.selfUpdate(context.Background(), "v9.9.9", asset, filepath.Join(dir, "kanea"), false)
+	if err == nil {
+		t.Fatal("an upgrade with nowhere to stage succeeded")
+	}
+	for _, want := range []string{"create a staging directory in " + dir, "(are you root?)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
+	}
+	if requests != 0 {
+		t.Errorf("%d requests were made before the staging directory failed", requests)
 	}
 }
 

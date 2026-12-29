@@ -233,6 +233,45 @@ func TestWatcherReportsABadSnapshotOnce(t *testing.T) {
 	}
 }
 
+// The edge starts beside kanead at boot, into a /run that holds nothing yet.
+// A projection that has not been published is not one that failed a check.
+func TestWatcherDoesNotCallAnUnpublishedProjectionAnError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "routes.json")
+	var errs int
+	seen := &applied{}
+	w, err := NewWatcher(WatcherConfig{
+		Path:   path,
+		Logger: slog.New(countingHandler{count: &errs}),
+		Apply:  seen.applyBody,
+	})
+	if err != nil {
+		t.Fatalf("NewWatcher: %v", err)
+	}
+	for range 3 {
+		w.reload()
+	}
+	if errs != 0 {
+		t.Errorf("logged %d errors for a projection kanead has not published yet, want none", errs)
+	}
+
+	if err := Publish(path, Snapshot{Index: 1, Routes: []Route{testRoute()}}); err != nil {
+		t.Fatalf("Publish: %v", err)
+	}
+	w.reload()
+	if seen.count() != 1 {
+		t.Errorf("applied %d tables once the projection was published, want 1", seen.count())
+	}
+
+	// A file that is there and cannot be vouched for is still an error.
+	if err := os.Chmod(path, 0o666); err != nil { // #nosec G302 -- the refusal under test
+		t.Fatalf("chmod: %v", err)
+	}
+	w.reload()
+	if errs != 1 {
+		t.Errorf("logged %d errors for a world-writable projection, want 1", errs)
+	}
+}
+
 // countingHandler counts error-level records and discards everything else.
 type countingHandler struct{ count *int }
 

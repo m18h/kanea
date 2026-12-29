@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"github.com/m18h/kanea/internal/nodeconfig"
 )
 
 // validLDAPSettings is a full configuration buildLDAP accepts, pointing at an
@@ -62,6 +64,68 @@ func TestBuildLDAPWarnsOnHalfAConfiguration(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "auth.ldap.url") {
 		t.Errorf("no warning naming auth.ldap.url was logged: %s", buf.String())
+	}
+}
+
+// ldapSettingsFrom is the path a kanea.hcl takes to buildLDAP: the fields
+// agent.go copies out of the resolved settings.
+func ldapSettingsFrom(cfg *nodeconfig.Config) ldapSettings {
+	s := resolveAgentSettings(cfg)
+	return ldapSettings{
+		url: s.ldapURL, bindDN: s.ldapBindDN, bindRef: s.ldapBindPassword,
+		userBaseDN: s.ldapUserBaseDN, userFilter: s.ldapUserFilter,
+		groupBaseDN: s.ldapGroupBaseDN, groupFilter: s.ldapGroupFilter,
+		adminGroups: s.ldapAdmins, viewerGroups: s.ldapViewers,
+		caFile: s.ldapCA,
+	}
+}
+
+// Every node logged the half-configuration warning at every start, with no
+// auth.ldap block at all: the user filter's default was filled in before
+// anything asked whether LDAP had been configured.
+func TestTheHalfConfigurationWarningNeedsAnAttributeSomebodyWrote(t *testing.T) {
+	withLDAP := func(edit func(*nodeconfig.LDAPConfig)) *nodeconfig.Config {
+		cfg := &nodeconfig.Config{}
+		edit(&cfg.Auth.LDAP)
+		return cfg
+	}
+	cases := []struct {
+		name   string
+		cfg    *nodeconfig.Config
+		warned bool
+	}{
+		{"no LDAP attribute at all", &nodeconfig.Config{}, false},
+		{"a user filter written out, and no url",
+			withLDAP(func(l *nodeconfig.LDAPConfig) { l.UserFilter = "(uid=%s)" }), true},
+		{"a user base DN, and no url",
+			withLDAP(func(l *nodeconfig.LDAPConfig) { l.UserBaseDN = "ou=people,dc=example,dc=test" }), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			directory, err := buildLDAP(context.Background(), ldapSettingsFrom(tc.cfg), nil,
+				slog.New(slog.NewTextHandler(&buf, nil)))
+			if err != nil || directory != nil {
+				t.Fatalf("buildLDAP = %+v, %v; want nil, nil", directory, err)
+			}
+			if warned := strings.Contains(buf.String(), "auth.ldap.url"); warned != tc.warned {
+				t.Errorf("warned = %v, want %v; log: %s", warned, tc.warned, buf.String())
+			}
+		})
+	}
+}
+
+// The default moved to where the verifier is built, and must still arrive:
+// NewLDAP refuses a filter without its %s, so an empty one reaching it is a
+// node whose directory logins stop at the upgrade.
+func TestBuildLDAPDefaultsTheUserFilter(t *testing.T) {
+	cfg := ldapSettingsFrom(&nodeconfig.Config{Auth: nodeconfig.AuthConfig{LDAP: nodeconfig.LDAPConfig{
+		URL: "ldaps://127.0.0.1:1", UserBaseDN: "ou=people,dc=example,dc=test",
+		AdminGroups: []string{"cn=admins,ou=groups,dc=example,dc=test"},
+	}}})
+	directory, err := buildLDAP(context.Background(), cfg, nil, slog.New(slog.DiscardHandler))
+	if err != nil || directory == nil {
+		t.Fatalf("buildLDAP with no user_filter = %+v, %v; want a verifier", directory, err)
 	}
 }
 

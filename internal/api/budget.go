@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/m18h/kanea/internal/reconciler"
+	"github.com/m18h/kanea/internal/runtime"
 )
 
 // Memory admission (PRD §5.2.11): the workload budget, served read-only, and
@@ -23,8 +24,20 @@ const PathMemoryBudget = "/v1/memory/budget"
 
 // memoryBudget reads the budget now. It is not cached: the reserve is the
 // kernel's copy and an operator may change it under a running daemon.
+//
+// A failed read is logged here and nowhere else: the answer a caller gets
+// says only that the budget is unknown (v1.138).
 func (s *Server) memoryBudget() reconciler.MemoryBudget {
-	return reconciler.MemoryBudgetFrom(s.readCeiling)
+	if s.readCeiling == nil {
+		return reconciler.MemoryBudgetFrom(nil)
+	}
+	return reconciler.MemoryBudgetFrom(func() (runtime.WorkloadCeiling, error) {
+		c, err := s.readCeiling()
+		if err != nil {
+			s.log.Warn("cannot read the node's workload memory budget", "error", err)
+		}
+		return c, err
+	})
 }
 
 // handleMemoryBudget serves the budget. Unknown is a 200 with known=false and
@@ -44,7 +57,7 @@ type admission struct {
 }
 
 func (a *admission) check(want reconciler.Desired, have *reconciler.Desired) error {
-	if want.Resources.MemoryBytes <= 0 {
+	if !reconciler.DeclaresMemoryLimit(want) {
 		return nil
 	}
 	if !a.read {

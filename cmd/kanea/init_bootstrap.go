@@ -256,7 +256,10 @@ func printManualNext(o *out) {
 	o.println("  2. sudo kanea user add --role admin <name>   # the first account")
 	o.println("  3. kanea run <spec.hcl>                      # deploy something")
 	o.println()
-	o.println("Configure a backup destination before you need one: see docs/DR_RUNBOOK.md.")
+	// Conditional because nothing here can know: this ending is printed when
+	// there is no daemon to ask, and a node that already replicates somewhere
+	// was being told to configure a destination.
+	o.println("If this node has no backup destination yet, configure one before you need it: see docs/DR_RUNBOOK.md.")
 }
 
 // bootstrapOptions is everything bootstrapDaemon needs, with the two effects

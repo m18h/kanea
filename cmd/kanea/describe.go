@@ -77,6 +77,16 @@ func describeSpec(o *out, svc reconciler.Desired) {
 		}
 		o.printf("Pinned       %s%s\n", svc.PinnedImage, checked)
 	}
+	// Its own line, because it is true with or without a pin: a service whose
+	// first check never succeeded has nothing pinned and is still not
+	// following its tag.
+	if svc.ImageCheckFailures > 0 {
+		when := ""
+		if !svc.ImageCheckedAt.IsZero() {
+			when = fmt.Sprintf(", last %s ago", shortDuration(time.Since(svc.ImageCheckedAt)))
+		}
+		o.printf("Tag check    failed %d in a row%s: %s\n", svc.ImageCheckFailures, when, svc.ImageCheckError)
+	}
 	o.printf("Count        %d\n", svc.Count)
 	if svc.Runtime != "" {
 		o.printf("Runtime      %s\n", svc.Runtime)
