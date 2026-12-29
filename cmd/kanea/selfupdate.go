@@ -315,8 +315,9 @@ func extractBinary(archive, dest string) error {
 func installOver(src, target string) error {
 	staged := target + ".next"
 	if err := os.Rename(src, staged); err != nil {
-		// src is in a temp dir that may be another filesystem; fall back to a
-		// copy into the target's directory so the final rename stays atomic.
+		// selfUpdate stages beside the target, so this rename stays on one
+		// filesystem; for a src that is not, fall back to a copy into the
+		// target's directory so the final rename stays atomic.
 		if err := copyFile(src, staged); err != nil {
 			return fmt.Errorf("stage the new binary beside %s: %w (are you root?)", target, err)
 		}
@@ -367,12 +368,50 @@ func runningBinaryPath() (string, error) {
 	return filepath.EvalSymlinks(target)
 }
 
+// stagingPrefix names the directories an upgrade downloads into, beside the
+// binary it replaces. Hidden, so a listing of the directory stays the binaries.
+const stagingPrefix = ".kanea-upgrade-"
+
+// staleStagingAge is how old a staging directory must be before another run
+// removes it. An upgrade is minutes; an hour-old directory belongs to a run
+// that was killed, and a younger one may belong to a run still going.
+const staleStagingAge = time.Hour
+
+// stagingDir creates the directory an upgrade downloads and extracts into,
+// beside target rather than under the system temp directory. /tmp is a tmpfs
+// on Debian 13, so the archive and the extracted binary were charged to
+// memory, and on a 1 GB node the upgrade was killed mid-download. Beside the
+// target they are on disk, and on the filesystem of the final rename.
+//
+// Nothing sweeps this directory the way something sweeps /tmp, so what a
+// killed run left behind is removed here first.
+func stagingDir(target string) (string, error) {
+	dir := filepath.Dir(target)
+	// Best effort throughout: a leftover that cannot be read or removed costs
+	// disk, and is no reason to refuse an upgrade.
+	stale, _ := filepath.Glob(filepath.Join(dir, stagingPrefix+"*")) //nolint:errcheck // the pattern is fixed
+	for _, path := range stale {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || time.Since(info.ModTime()) < staleStagingAge {
+			continue
+		}
+		_ = os.RemoveAll(path) //nolint:errcheck // best-effort cleanup
+	}
+	work, err := os.MkdirTemp(dir, stagingPrefix)
+	if err != nil {
+		return "", fmt.Errorf("create a staging directory in %s: %w (are you root?)", dir, err)
+	}
+	return work, nil
+}
+
 // selfUpdate downloads and verifies the release asset for tag and installs
 // it over target. It returns notes the caller should print: the signature
 // posture is a fact the operator must see either way. requireSig makes a
 // missing verifier or an unsigned release fatal (v1.105).
 func (s *releaseSource) selfUpdate(ctx context.Context, tag, asset, target string, requireSig bool) (notes []string, err error) {
-	work, err := os.MkdirTemp("", "kanea-upgrade-")
+	// Before the first request: a directory that cannot be written is found
+	// here, not after the download.
+	work, err := stagingDir(target)
 	if err != nil {
 		return nil, err
 	}

@@ -12,13 +12,15 @@ import (
 	"github.com/m18h/kanea/internal/secrets"
 )
 
-// ldapSettings is what auth.ldap in kanea.hcl says about the directory.
+// ldapSettings is what auth.ldap in kanea.hcl says about the directory: the
+// values as written, with no default filled in, so configured() can tell an
+// attribute the operator set from one nobody touched.
 type ldapSettings struct {
 	url          string
 	bindDN       string
 	bindRef      string // a `secret:` reference, never a literal (R3)
 	userBaseDN   string
-	userFilter   string
+	userFilter   string // empty means defaultLDAPUserFilter
 	groupBaseDN  string
 	groupFilter  string
 	adminGroups  []string
@@ -33,6 +35,9 @@ func (c ldapSettings) configured() bool {
 		c.groupBaseDN != "" || c.groupFilter != "" ||
 		len(c.adminGroups) > 0 || len(c.viewerGroups) > 0 || c.caFile != ""
 }
+
+// defaultLDAPUserFilter locates a user when auth.ldap.user_filter is unset.
+const defaultLDAPUserFilter = "(uid=%s)"
 
 // buildLDAP assembles the verifier, or nil when LDAP is not configured.
 //
@@ -62,7 +67,7 @@ func buildLDAP(
 		BindDN:       cfg.bindDN,
 		BindPassword: bindPassword,
 		UserBaseDN:   cfg.userBaseDN,
-		UserFilter:   cfg.userFilter,
+		UserFilter:   or(cfg.userFilter, defaultLDAPUserFilter),
 		GroupBaseDN:  cfg.groupBaseDN,
 		GroupFilter:  cfg.groupFilter,
 		AdminGroups:  cfg.adminGroups,

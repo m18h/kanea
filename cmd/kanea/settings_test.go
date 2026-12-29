@@ -46,8 +46,6 @@ func TestSettingsDefaultsAreTheFormerFlagDefaults(t *testing.T) {
 		oidcScopes:    []string{"profile", "email"},
 		oidcRoleClaim: "groups",
 
-		ldapUserFilter: "(uid=%s)",
-
 		metricsInterval:   5 * time.Second,
 		containerdMetrics: "http://127.0.0.1:1338/v1/metrics",
 		edgeMetrics:       "http://127.0.0.1:8601/metrics",

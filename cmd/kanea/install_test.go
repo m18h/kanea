@@ -91,10 +91,21 @@ func TestADryRunSaysWhetherAnImageComponentWouldMove(t *testing.T) {
 		t.Skipf("Kanea publishes nothing for %s", provision.HostArch())
 	}
 
+	// The closing line is a claim about the rows above it. It said every
+	// artefact had resolved on runs where every row was "up-to-date" and
+	// nothing had been asked for.
+	const (
+		wouldMove = "Dry run: every artefact that would be installed resolved and matched its pinned hash. Nothing was written.\n"
+		atThePin  = "Dry run: every component is already at its pinned version. Nothing was written.\n"
+	)
+
 	t.Run("not installed", func(t *testing.T) {
 		got := dryRunOutput(t, t.TempDir())
 		if !strings.Contains(got, string(provision.ActionPlanned)) {
 			t.Errorf("an empty prefix was not told the image would be installed:\n%s", got)
+		}
+		if !strings.HasSuffix(got, wouldMove) {
+			t.Errorf("a run with something to install did not end on %q:\n%s", wouldMove, got)
 		}
 	})
 
@@ -104,6 +115,9 @@ func TestADryRunSaysWhetherAnImageComponentWouldMove(t *testing.T) {
 		got := dryRunOutput(t, prefix)
 		if strings.Contains(got, string(provision.ActionPlanned)) || !strings.Contains(got, string(provision.ActionCurrent)) {
 			t.Errorf("an image at its pinned digest was not reported as up to date:\n%s", got)
+		}
+		if !strings.HasSuffix(got, atThePin) {
+			t.Errorf("a run with nothing to install did not end on %q:\n%s", atThePin, got)
 		}
 	})
 

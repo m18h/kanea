@@ -177,7 +177,15 @@ func runInstall(args []string) error {
 
 	if *dryRun {
 		o.println()
-		o.println("Dry run: every artefact resolved and matched its pinned hash. Nothing was written.")
+		// Two endings, because a run whose every row is "up-to-date" resolved
+		// nothing, and used to claim it had.
+		if slices.ContainsFunc(results, func(r provision.Result) bool {
+			return r.Action == provision.ActionPlanned
+		}) {
+			o.println("Dry run: every artefact that would be installed resolved and matched its pinned hash. Nothing was written.")
+		} else {
+			o.println("Dry run: every component is already at its pinned version. Nothing was written.")
+		}
 		return o.Err()
 	}
 

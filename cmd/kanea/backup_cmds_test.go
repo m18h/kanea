@@ -45,6 +45,32 @@ func TestBackupCommandsNameAMissingDestination(t *testing.T) {
 	}
 }
 
+// A node with eighteen projects and no stored project configuration was told
+// its archives held "0 projects". The manifest key is unchanged; the noun
+// printed for it says what was counted.
+func TestRenderCountsNamesProjectConfigurations(t *testing.T) {
+	cases := []struct {
+		name   string
+		counts map[string]int
+		want   string
+	}{
+		{"no counts", nil, "-"},
+		{"projects that are only services",
+			map[string]int{"services": 61, "allocs": 61, "secrets": 40, "certs": 26, "projects": 0},
+			"61 services, 61 allocs, 40 secrets, 26 certs, 0 project configurations"},
+		{"an archive written before the key existed",
+			map[string]int{"services": 2, "allocs": 2},
+			"2 services, 2 allocs"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := renderCounts(tc.counts); got != tc.want {
+				t.Errorf("renderCounts = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Any other failure stays what the daemon said: a damaged archive must not be
 // reported as a missing destination.
 func TestBackupErrLeavesOtherFailuresAlone(t *testing.T) {
