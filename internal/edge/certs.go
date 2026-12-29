@@ -175,7 +175,7 @@ func writeBundleFile(tmp *os.File, name string, body []byte, gid int) error {
 		if err := tmp.Chown(os.Getuid(), gid); err != nil {
 			return fmt.Errorf("chown bundle to gid %d: %w", gid, err)
 		}
-		if err := tmp.Chmod(0o640); err != nil {
+		if err := tmp.Chmod(0o640); err != nil { // #nosec G302; the edge's own group reads it, and nobody else
 			return fmt.Errorf("chmod bundle: %w", err)
 		}
 	} else if err := tmp.Chmod(0o600); err != nil {
