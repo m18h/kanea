@@ -1023,6 +1023,16 @@ func (s *Server) applyServices(r *http.Request, req ApplyRequest) (ApplyResponse
 		if err := validateDesired(svc); err != nil {
 			return ApplyResponse{}, http.StatusBadRequest, err
 		}
+		// The auto-update state is the watcher's (§6.2 R19), so nothing a
+		// request says about it is kept: below, it is carried over from the
+		// stored record or it stays empty. A spec file never names it, but
+		// `kanea deploy` reads a service and sends it back with a new image,
+		// pin and all. That pin used to survive, and the service went on
+		// running the digest of the tag it had just been moved off, under a
+		// record that named the new one (v1.138).
+		svc.PinnedImage, svc.RollbackImage = "", ""
+		svc.ImageCheckedAt, svc.ImageUpdatedAt = time.Time{}, time.Time{}
+		svc.ImageCheckFailures, svc.ImageCheckError = 0, ""
 		// The restart generation belongs to the running service, not to the
 		// file: it is bumped by `kanea restart`, and a spec that does not
 		// mention it must not reset it. Without this, the first apply after a
@@ -1065,6 +1075,12 @@ func (s *Server) applyServices(r *http.Request, req ApplyRequest) (ApplyResponse
 				svc.PinnedImage = current.PinnedImage
 				svc.RollbackImage = current.RollbackImage
 				svc.ImageUpdatedAt = current.ImageUpdatedAt
+				// The failed-check count goes with them (v1.138): it is what
+				// keeps image.check_failed to one announcement, and an apply
+				// that reset it would have the next two failures announce a
+				// failure that was already known, and lose the recovery.
+				svc.ImageCheckFailures = current.ImageCheckFailures
+				svc.ImageCheckError = current.ImageCheckError
 			}
 		}
 		s.pin(r.Context(), &svc)

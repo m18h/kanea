@@ -50,6 +50,15 @@ type Desired struct {
 	// ImageUpdatedAt is when the current digest was pinned. It is the clock the
 	// revert deadline runs against.
 	ImageUpdatedAt time.Time `json:"image_updated_at,omitzero"`
+	// ImageCheckFailures counts the registry checks that have failed in a row,
+	// and ImageCheckError is what the last one said (R19, PRD v1.138). They
+	// are what lets a failing check be announced once, on the transition, and
+	// its recovery once, across a daemon restart included; a check that
+	// succeeds clears both. Server-owned bookkeeping like the check clock, and
+	// not SpecHash material. omitempty keeps every record written before them
+	// byte-identical.
+	ImageCheckFailures int    `json:"image_check_failures,omitempty"`
+	ImageCheckError    string `json:"image_check_error,omitempty"`
 	// RegistryAuthRef is a `secret:` reference to a docker config.json used to
 	// pull the image. It is a reference, never a value: a resolved credential
 	// in the Store would be a secret at rest in the one place §15.3 ships off

@@ -76,6 +76,19 @@ type Config struct {
 // DefaultTick bounds how late a due poll can be.
 const DefaultTick = time.Minute
 
+// checkFailuresBeforeEvent is how many registry checks must fail in a row
+// before image.check_failed fires (PRD v1.138). One is weather: a registry
+// that timed out or answered 429 once is asked again an interval later and
+// usually answers. Two in a row, an interval apart, is a credential that
+// stopped working or a repository that moved, and nothing else says so,
+// because the service goes on running the image it has.
+const checkFailuresBeforeEvent = 2
+
+// maxCheckError bounds the stored text of a failed check: it is a registry's
+// answer, and it is written to the Store. The end is what is kept, because
+// that is where the status is ("... 401 Unauthorized").
+const maxCheckError = 240
+
 // Watcher polls registries and pins digests.
 type Watcher struct {
 	store    Store
@@ -183,6 +196,16 @@ func (w *Watcher) sweepOne(ctx context.Context, d reconciler.Desired, index uint
 		return nil
 	}
 	if d.ImageUpdatedAt.IsZero() {
+		// A stopped service is not polled (v1.138). Nothing of it runs, so
+		// there is nothing a new digest could reach, and `kanea start` is an
+		// apply: it clears the check clock, and the next sweep resolves the
+		// tag before the first alloc is planned twice. Polling it anyway asked
+		// a registry about a service nobody was running, and for one whose
+		// credential had expired it logged the refusal every interval, for
+		// as long as the service stayed stopped.
+		if d.Count == 0 {
+			return nil
+		}
 		return w.pollIfDue(ctx, d, index)
 	}
 	return w.settle(ctx, d, index, allocs[key(d)])
@@ -250,20 +273,41 @@ func (w *Watcher) pollIfDue(ctx context.Context, d reconciler.Desired, index uin
 
 	pinned, err := ResolvePin(ctx, w.resolver, w.secrets, d)
 	if err != nil {
+		if ctx.Err() != nil {
+			return err // the daemon is stopping; the registry did not fail
+		}
 		// The check is still recorded, so an unreachable registry is retried on
-		// the service's own interval rather than on every tick.
+		// the service's own interval rather than on every tick. The count and
+		// the text ride on that same write, so a failing check costs the Store
+		// nothing it was not already paying.
 		checked := d
 		checked.ImageCheckedAt = w.now()
+		checked.ImageCheckFailures = d.ImageCheckFailures + 1
+		checked.ImageCheckError = boundedError(err)
 		if writeErr := w.write(ctx, checked, index); writeErr != nil {
 			return writeErr
+		}
+		// Exactly at the threshold, so it is said once: the count is in the
+		// record, and a restart of kanead neither repeats it nor forgets it.
+		if checked.ImageCheckFailures == checkFailuresBeforeEvent {
+			w.publish(notify.EventImageCheckFailed, d, fmt.Sprintf(
+				"the registry check for %s has failed %d times in a row: %s; the service keeps "+
+					"running %s and will not follow its tag until a check succeeds",
+				d.Image, checked.ImageCheckFailures, checked.ImageCheckError, d.RunImage()))
 		}
 		return err
 	}
 
 	updated := d
 	updated.ImageCheckedAt = w.now()
+	updated.ImageCheckFailures, updated.ImageCheckError = 0, ""
 	if pinned == d.PinnedImage {
-		return w.write(ctx, updated, index) // nothing moved; just record the check
+		// Nothing moved; just record the check.
+		if err := w.write(ctx, updated, index); err != nil {
+			return err
+		}
+		w.announceRecovery(d)
+		return nil
 	}
 
 	updated.RollbackImage = d.PinnedImage
@@ -272,12 +316,35 @@ func (w *Watcher) pollIfDue(ctx context.Context, d reconciler.Desired, index uin
 	if err := w.write(ctx, updated, index); err != nil {
 		return err
 	}
+	w.announceRecovery(d)
 	w.noteDeploy(d, "auto-update")
 
 	w.log.Info("auto-update pinned a new digest",
 		"service", key(d), "image", pinned, "previous", d.RunImage())
 	w.wakeReconciler()
 	return nil
+}
+
+// announceRecovery closes an image.check_failed that was announced. d is the
+// record as it was read, before the successful check cleared its count: below
+// the threshold nothing was said, so there is nothing to take back.
+func (w *Watcher) announceRecovery(d reconciler.Desired) {
+	if d.ImageCheckFailures < checkFailuresBeforeEvent {
+		return
+	}
+	w.log.Info("auto-update check recovered", "service", key(d), "failed_checks", d.ImageCheckFailures)
+	w.publish(notify.EventImageCheckRecovered, d, fmt.Sprintf(
+		"the registry check for %s succeeds again, after %d failed in a row",
+		d.Image, d.ImageCheckFailures))
+}
+
+// boundedError is a failed check's text, cut to maxCheckError from the front.
+func boundedError(err error) string {
+	text := err.Error()
+	if len(text) <= maxCheckError {
+		return text
+	}
+	return "..." + text[len(text)-maxCheckError:]
 }
 
 // noteDeploy says where a pin came from, after the write that made it.

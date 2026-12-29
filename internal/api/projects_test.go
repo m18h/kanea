@@ -229,6 +229,70 @@ func TestApplyDropsThePinWhenTheImageChanges(t *testing.T) {
 	}
 }
 
+// `kanea deploy` reads the stored service, changes its image and sends the
+// record back, auto-update state and all. The state is the server's: a pin
+// that came back in the request and was kept left the service running the
+// digest of the tag it had just been moved off, under a record naming the new
+// one, and `kanea restart` recreated it from the same pin.
+func TestApplyIgnoresTheAutoUpdateStateARequestCarries(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	h.putService(t, "shop", "web", 2)
+
+	pinned := desiredFromStore(t, h, "shop/web")
+	pinned.Update.Auto = true
+	pinned.Image = "nginx:1.27"
+	pinned.PinnedImage = "docker.io/library/nginx@sha256:" + strings.Repeat("a", 64)
+	pinned.RollbackImage = "docker.io/library/nginx@sha256:" + strings.Repeat("b", 64)
+	pinned.ImageCheckedAt = time.Now()
+	pinned.ImageUpdatedAt = time.Now()
+	pinned.ImageCheckFailures = 3
+	pinned.ImageCheckError = "401 Unauthorized"
+	h.putDesired(t, pinned)
+
+	t.Run("the same image keeps what the watcher wrote", func(t *testing.T) {
+		echoed := pinned
+		echoed.Count = 3
+		echoed.PinnedImage = "docker.io/library/nginx@sha256:" + strings.Repeat("c", 64)
+		echoed.ImageCheckFailures = 0
+		echoed.ImageCheckError = ""
+		if _, err := h.client.Apply(ctx, []reconciler.Desired{echoed}, nil); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		got := desiredFromStore(t, h, "shop/web")
+		if got.PinnedImage != pinned.PinnedImage {
+			t.Errorf("PinnedImage = %q, want the stored %q: a request does not choose the pin", got.PinnedImage, pinned.PinnedImage)
+		}
+		if got.ImageCheckFailures != 3 || got.ImageCheckError != "401 Unauthorized" {
+			t.Errorf("failed checks = %d %q, want 3 and the stored text: an apply must not re-arm the announcement",
+				got.ImageCheckFailures, got.ImageCheckError)
+		}
+		if !got.ImageCheckedAt.IsZero() {
+			t.Errorf("ImageCheckedAt = %v, want zero: every apply re-arms the poll, whatever the request says", got.ImageCheckedAt)
+		}
+	})
+
+	t.Run("a new image drops all of it", func(t *testing.T) {
+		deployed := desiredFromStore(t, h, "shop/web")
+		deployed.Image = "nginx:1.28"
+		if _, err := h.client.Apply(ctx, []reconciler.Desired{deployed}, nil); err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		got := desiredFromStore(t, h, "shop/web")
+		if got.RunImage() != "nginx:1.28" {
+			t.Errorf("RunImage() = %q, want the tag just deployed", got.RunImage())
+		}
+		if got.PinnedImage != "" || got.RollbackImage != "" || !got.ImageUpdatedAt.IsZero() {
+			t.Errorf("pin %q, rollback %q, updated %v survived a changed image",
+				got.PinnedImage, got.RollbackImage, got.ImageUpdatedAt)
+		}
+		if got.ImageCheckFailures != 0 || got.ImageCheckError != "" {
+			t.Errorf("failed checks = %d %q for a tag that has not been checked yet",
+				got.ImageCheckFailures, got.ImageCheckError)
+		}
+	})
+}
+
 // fakePinner stands in for the registry on the apply path.
 type fakePinner struct {
 	digest string

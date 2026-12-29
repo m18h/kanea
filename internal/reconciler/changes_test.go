@@ -136,6 +136,9 @@ var exemptFromDiff = map[string]string{
 	"ImageUpdatedAt": "server-owned (R19) bookkeeping",
 	"Generation":     "server-owned; a restart bumps it and applyServices carries it over",
 	"ResolvConfPath": "node-filled, json:\"-\": it never leaves the daemon",
+
+	"ImageCheckFailures": "server-owned (R19) bookkeeping",
+	"ImageCheckError":    "server-owned (R19) bookkeeping",
 }
 
 // TestEveryDeclaredFieldIsDiffed is the drift guard. Adding a field to Desired
