@@ -25,7 +25,7 @@
 # root filesystem, which is exactly what §5.2.12 refuses for the BuildKit
 # component. Dependabot bumps it (.github/dependabot.yml) - a digest nothing
 # updates is a frozen CVE surface rather than a pin.
-FROM alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 
 # TARGETARCH is buildx's, and it is what selects the binary below.
 ARG TARGETARCH
