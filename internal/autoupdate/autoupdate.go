@@ -401,7 +401,9 @@ func ResolvePin(
 		Project: d.Project, Ref: d.Image, Auth: auth,
 	})
 	if err != nil {
-		return "", fmt.Errorf("resolve %s: %w", d.Image, err)
+		// Not wrapped with the reference again: the driver's error names it,
+		// and this text is what image.check_failed and `kanea describe` print.
+		return "", err
 	}
 	return pinDigest(d.Image, raw)
 }
