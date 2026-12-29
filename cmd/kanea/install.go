@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -155,7 +156,17 @@ func runInstall(args []string) error {
 		}
 	}
 
-	results, installErr := installer.Install(ctx, artefacts)
+	// A dry run asks the Installer about the image components too. It reads
+	// their receipts and pulls nothing, so it needs no containerd, and an
+	// image gets the same answer an artefact does: "up-to-date" or "would
+	// install". They used to be printed as "would install" without being
+	// asked, which told every node on every run that its build daemon had to
+	// move, beside a doctor that said it was at its pin.
+	planned := artefacts
+	if *dryRun {
+		planned = slices.Concat(artefacts, imageComponents)
+	}
+	results, installErr := installer.Install(ctx, planned)
 	renderInstallResults(o, results)
 	if installErr != nil {
 		if err := o.Err(); err != nil {
@@ -165,12 +176,6 @@ func runInstall(args []string) error {
 	}
 
 	if *dryRun {
-		// Image components are pinned by digest, so there is nothing a dry run
-		// could check that the manifest has not already fixed, and confirming
-		// it would need a containerd this machine may not have.
-		for _, c := range imageComponents {
-			o.printf("  %s\t%s\t%s\n", provision.ActionPlanned, c.Display(), c.Summary)
-		}
 		o.println()
 		o.println("Dry run: every artefact resolved and matched its pinned hash. Nothing was written.")
 		return o.Err()

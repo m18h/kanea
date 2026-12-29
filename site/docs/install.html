@@ -522,7 +522,7 @@ sudo kanea install           # kanea init runs this for you</pre>
         <thead><tr><th>Flag</th><th>Meaning</th></tr></thead>
         <tbody>
           <tr><td><code>--list</code></td><td>Print the pinned versions and exit. Needs no network and no root.</td></tr>
-          <tr><td><code>--dry-run</code></td><td>Download and verify everything, write nothing. Run it before an upgrade to see what would move.</td></tr>
+          <tr><td><code>--dry-run</code></td><td>Download and verify everything that would be installed, write nothing. Each component is listed as <code>up-to-date</code> or <code>would install</code>: run it before an upgrade to see what would move.</td></tr>
           <tr><td><code>--only</code></td><td>Comma-separated component names. They install in manifest order whatever order you give: containerd and runc first, then the buildkit image, which is pulled through the running containerd.</td></tr>
           <tr><td><code>--force</code></td><td>Reinstall components already at the pinned version.</td></tr>
           <tr><td><code>--bundle</code></td><td>Install from an <a href="#install-airgapped">offline bundle</a>. Network fetching is off entirely.</td></tr>
