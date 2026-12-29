@@ -130,6 +130,13 @@ func (w *Watcher) reload() {
 	// refusal keeps the last good table, which is exactly the degraded-state
 	// contract this loop already runs on.
 	if err := nodeconfig.CheckTrusted(w.path); err != nil {
+		// A file that is not there has not failed a trust check: it is every
+		// boot, where the edge starts a second before kanead has published
+		// into a fresh /run, and it was an ERROR per projection each time.
+		if errors.Is(err, os.ErrNotExist) {
+			w.absent()
+			return
+		}
 		if !w.untrusted {
 			w.log.Error("projection failed the trust check; keeping the current one",
 				"projection", w.name, "path", w.path, "error", err)
@@ -142,11 +149,8 @@ func (w *Watcher) reload() {
 	body, err := os.ReadFile(w.path) // #nosec G304; the path is operator configuration
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		if !w.missing {
-			w.log.Info("projection absent; keeping what is loaded until kanead publishes one",
-				"projection", w.name, "path", w.path, "loaded", len(w.last) > 0)
-			w.missing = true
-		}
+		// Removed between the check and the read.
+		w.absent()
 		return
 	case err != nil:
 		w.log.Warn("cannot read projection; keeping the current one",
@@ -184,6 +188,16 @@ func (w *Watcher) reload() {
 	w.rejected = nil
 	w.record(true)
 	w.log.Info("projection reloaded", "projection", w.name, "path", w.path)
+}
+
+// absent says, once per absence, that there is no projection to read.
+func (w *Watcher) absent() {
+	if w.missing {
+		return
+	}
+	w.log.Info("projection absent; keeping what is loaded until kanead publishes one",
+		"projection", w.name, "path", w.path, "loaded", len(w.last) > 0)
+	w.missing = true
 }
 
 // record reports a reload outcome, if a collector is attached.
