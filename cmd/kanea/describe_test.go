@@ -43,6 +43,34 @@ func TestDeclaredButAbsentDerivesTheGhostRows(t *testing.T) {
 	}
 }
 
+// A spec that leaves update.interval out stores zero, which means the default.
+// Describe says how often the tag is checked, so it prints the interval in
+// force.
+func TestDescribeSpecPrintsTheIntervalInForce(t *testing.T) {
+	cases := []struct {
+		name   string
+		update reconciler.UpdatePolicy
+		want   string
+	}{
+		{"no interval declared is the default", reconciler.UpdatePolicy{Auto: true}, "Update       rolling, auto every 6h0m0s\n"},
+		{"a declared interval is itself", reconciler.UpdatePolicy{Auto: true, Interval: 5 * time.Minute}, "Update       rolling, auto every 5m0s\n"},
+		{"no auto-update names no interval", reconciler.UpdatePolicy{Interval: 5 * time.Minute}, "Update       rolling\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var b strings.Builder
+			o := &out{w: &b}
+			describeSpec(o, reconciler.Desired{Project: "media", Service: "plex", Image: "plex:1", Update: tc.update})
+			if err := o.Err(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(b.String(), tc.want) {
+				t.Errorf("describe printed no %q:\n%s", tc.want, b.String())
+			}
+		})
+	}
+}
+
 // Health renders absent as absent (§9.2): a check-free service must read "-",
 // never "failing"; AllocRecord.Healthy is only ever written by a probe.
 func TestDescribeAllocsRendersUnprobedHealthAsAbsent(t *testing.T) {
