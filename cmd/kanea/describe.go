@@ -138,7 +138,9 @@ func describeSpec(o *out, svc reconciler.Desired) {
 		update = "rolling"
 	}
 	if svc.Update.Auto {
-		update += fmt.Sprintf(", auto every %s", svc.Update.Interval)
+		// The interval in force, not the stored one: a spec that leaves it out
+		// stores zero, and "every 0s" is what a tight loop would say.
+		update += fmt.Sprintf(", auto every %s", svc.Update.PollInterval())
 	}
 	o.printf("Update       %s\n", update)
 	if svc.Check != nil {
